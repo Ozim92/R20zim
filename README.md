@@ -2,9 +2,9 @@
 
 Скрипт для Roll20.
 Работает на [Firefox](https://www.firefox.com/ru/download/windows/) + [Tampermonkey](https://www.tampermonkey.net/index.php?browser=firefox).
-Добавляет кнопку Токен из URL в меню ПКМ-а
-Добавляет кнопку Set image from URL в вариативные таблицы
-Добавляет запискам (Handout) в журнале кнопки экспорта/импорта.
+- Добавляет кнопку Токен из URL в меню ПКМ-а
+- Добавляет кнопку Set image from URL в вариативные таблицы
+- Добавляет запискам (Handout) в журнале кнопки экспорта/импорта.
 
 ## Авторы
 
