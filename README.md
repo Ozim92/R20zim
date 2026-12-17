@@ -9,7 +9,7 @@
 
 ## Установка
 
-1. **Только Firefox.** Установи [Tampermonkey для Firefox](https://addons.mozilla.org/firefox/addon/tampermonkey/). Chrome, Edge и другие браузеры не поддерживаются.
+1. **Только Firefox.** [Tampermonkey](https://addons.mozilla.org/firefox/addon/tampermonkey/).
 2. Установи [релиз betteR20 Сталкера](https://github.com/DeathStalker471/betterR20/releases/latest) в Tampermonkey.
 3. [Установи R20zim](https://raw.githubusercontent.com/Ozim92/R20zim/main/R20zim.user.js) и
 4. В идеале вычистить куки для roll20~
