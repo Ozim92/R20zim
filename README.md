@@ -17,8 +17,4 @@
 4. В идеале вычистить куки для roll20~
 5. Обнови вкладку Roll20.
 
-## Окраска по ХП
-
-Выбор сохраняется в браузере мастера для этой кампании. Пока у мастера открыт Roll20, оттенок обновляется на загруженных страницах. При выключении исходные цвета восстанавливаются по мере загрузки страниц. Идея: [Aura/Tint HealthColor от DXWarlock](https://app.roll20.net/forum/post/4630083/script-aura-slash-tint-healthcolor/).
-
 Спасибо [TheGiddyLimit](https://github.com/TheGiddyLimit/betterR20) и [DeathStalker471](https://github.com/DeathStalker471/betterR20) за betteR20 и поддержку Jumpgate.
