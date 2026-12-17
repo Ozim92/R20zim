@@ -1,11 +1,10 @@
-# Roll20 Handout JSON
+# Roll20 JSON
 
-Скрипт для мастера в Roll20. Добавляет к каждой записке (Handout) в журнале две кнопки: **JSON ↓** сохраняет записку в файл, **JSON ↑** восстанавливает её из файла. Для работы нужен Tampermonkey. Подписка Roll20, betteR20 и база 5etools не нужны.
-
-## Установка
-
-1. Откройте [roll20-handout-json.user.js](./roll20-handout-json.user.js), скопируйте код и вставьте в новый скрипт в Tampermonkey. Сохраните его. (или перетащите файл в открытое окно TM)
-3. Перезагрузите редактор Roll20, зайдите как мастер и откройте журнал.
+Скрипт для Roll20.
+Работает на [Firefox](https://www.firefox.com/ru/download/windows/) + [Tampermonkey](https://www.tampermonkey.net/index.php?browser=firefox).
+Добавляет кнопку Токен из URL в меню ПКМ-а
+Добавляет кнопку Set image from URL в вариативные таблицы
+Добавляет запискам (Handout) в журнале кнопки экспорта/импорта.
 
 ## Авторы
 
