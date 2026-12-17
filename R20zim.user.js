@@ -1,12 +1,12 @@
 // ==UserScript==
-// @name         R20zim
+// @name         R20zim Beta
 // @namespace    https://github.com/Ozim92/R20zim
-// @version      1.1.0
+// @version      1.2.0-beta.1
 // @description  Дополнения для Roll20: токены и иконки по URL, хомяк и JSON записок.
 // @homepageURL  https://github.com/Ozim92/R20zim
 // @supportURL   https://github.com/Ozim92/R20zim/issues
-// @updateURL    https://raw.githubusercontent.com/Ozim92/R20zim/main/R20zim.user.js
-// @downloadURL  https://raw.githubusercontent.com/Ozim92/R20zim/main/R20zim.user.js
+// @updateURL    https://raw.githubusercontent.com/Ozim92/R20zim/death-way-preview/R20zim.user.js
+// @downloadURL  https://raw.githubusercontent.com/Ozim92/R20zim/death-way-preview/R20zim.user.js
 // @match        https://app.roll20.net/editor*
 // @grant        unsafeWindow
 // @run-at       document-idle
@@ -480,179 +480,359 @@
     if (remove) remove.before(btn); else box.after(btn);
   }
 
-  // Inspired by Aura/Tint HealthColor by DXWarlock; independent client implementation.
   const hpSettings = (() => {
-    const storage = (() => { try { return window.localStorage; } catch { return null; } })();
-    const validBar = bar => /^[1234]$/.test(bar);
-    const tint = v => /^#[\da-f]{6}$/i.test(v || '') ? v.toLowerCase() : 'transparent';
-    const number = val => (typeof val === 'number' ||
-      (typeof val === 'string' && /^[-+]?\d+(?:[.,]\d+)?$/.test(val.trim())))
-      ? Number(String(val).trim().replace(',', '.')) : NaN;
-    function colorFor(value, max) {
-      const hp = number(value), total = number(max);
-      if (!Number.isFinite(hp) || !Number.isFinite(total) || total <= 0) return null;
-      if (hp <= 0) return '#9e9e9e';
-      if (hp / total <= 0.25) return '#ff7777';
-      if (hp / total <= 0.50) return '#ffb180';
-      if (hp / total < 0.75) return '#ffdf8a';
-      return null;
-    }
-
-    let key, raw, state;
-    function read() {
-      if (!gm() || !storage) return null;
-      const id = w.campaign_id || w.d20?.Campaign?.id;
+    const TAG = 'R20zim • Маски ранений (служебная запись)';
+    const DEFAULT = 35;
+    const validBar = v => /^(off|[1234])$/.test(v);
+    const list = collection => Array.isArray(collection?.models) ? collection.models : [];
+    const campaign = () => w.d20?.Campaign;
+    const campaignId = () => w.campaign_id || campaign()?.id;
+    const idOf = m => String(m?.id ?? '');
+    const truthy = v => v === true || v === 1 || v === '1' || v === 'true';
+    const numerical = v => /^[-+]?\d+(?:[.,]\d+)?$/.test(String(v ?? '').trim())
+      ? Number(String(v).trim().replace(',', '.')) : NaN;
+    const life = (v, m) => {
+      const hp = numerical(v), max = numerical(m);
+      return Number.isFinite(hp) && Number.isFinite(max) && max > 0
+        ? Math.max(0, Math.min(1, hp / max)) : null;
+    };
+    // Send a visual stage, never current HP or max HP.
+    const depth = life => life === 1 ? 0 : life === 0 ? 16 : Math.min(15, Math.ceil(16 * (1 - life) ** 1.5));
+    const art = v => {
+      if (typeof v !== 'string' || v.length > 2048 || /[\s<>"\\]/.test(v)) return '';
+      try {
+        const u = new URL(v);
+        return u.protocol === 'https:' && !u.username && !u.password ? u.href : '';
+      } catch { return ''; }
+    };
+    const unlit = page => {
+      const flags = ['showdarkness','showlighting','dynamic_lighting_enabled','adv_fow_enabled','lightenforcelos'];
+      return typeof page?.get === 'function' &&
+        // Unknown renderer/page configuration fails closed on player views.
+        page.get('dynamic_lighting_enabled') !== undefined && page.get('showdarkness') !== undefined &&
+        !flags.some(k => truthy(page.get(k))) &&
+        [undefined,null,'none'].includes(page.get('darknessEffect'));
+    };
+    let key, state, oldKey, old, spriteById = new Map();
+    let box, tableStamp, creating = 0, written = '', writtenId, writeAt = 0;
+    let syncRead, received, syncAt = 0, serial = 0;
+    function load() {
+      const id = campaignId();
       if (!id) return null;
-      const k = 'r20zim-health-tint-v2:' + String(id);
+      const k = 'r20zim-injury-v1:' + id;
+      if (key === k) return state;
+      key = k; oldKey = 'r20zim-health-tint-v2:' + id;
+      state = {bar:'off',table:'',strength:DEFAULT,configured:false,picks:new Map()};
+      old = null; received = null; syncRead = null; serial++;
+      written = ''; writtenId = null; writeAt = 0; creating = 0;
+      if (!gm()) return state;
       try {
-        const value = storage.getItem(k);
-        if (k !== key || value !== raw || !state) {
-          const data = JSON.parse(value || '{}') || {};
-          state = {enabled: data.enabled === true, bar: validBar(data.bar) ? String(data.bar) : '1',
-            records: new Map((Array.isArray(data.records) ? data.records : []).filter(row =>
-              Array.isArray(row) && typeof row[0] === 'string' && row[1] && typeof row[1].page === 'string'
-            ).map(([id,r])=>[id,{page:r.page,original:tint(r.original),applied:tint(r.applied),manual:r.manual===true}]))};
-          // A token already tinted by the short-lived per-token preview is restored on its next loaded page.
-          if (value === null) {
-            const old = JSON.parse(storage.getItem('r20zim-health-tint-v1:' + String(id)) || '[]');
-            if (Array.isArray(old)) for (const row of old) {
-              if (typeof row?.[0] !== 'string' || typeof row?.[1]?.page !== 'string') continue;
-              const [token,r] = row;
-              state.records.set(token,{page:r.page,original:tint(r.original),applied:tint(r.applied),manual:false});
-            }
-            if (state.records.size) {
-              const initial = JSON.stringify({enabled:false,bar:'1',records:[...state.records]});
-              storage.setItem(k, initial);
-            }
-          }
-          key = k;
-          raw = storage.getItem(k);
+        const s = JSON.parse(window.localStorage.getItem(key) || '{}');
+        const legacy = JSON.parse(window.localStorage.getItem(oldKey) || '{}');
+        old = {...legacy, records:new Map(Array.isArray(legacy.records) ? legacy.records.filter(
+          row => Array.isArray(row) && typeof row[0] === 'string' && row[1]?.page
+        ) : [])};
+        if (s && typeof s === 'object') {
+          state.bar = validBar(s.bar) ? s.bar : legacy.enabled && /^[1234]$/.test(legacy.bar) ? legacy.bar : 'off';
+          state.configured = s.configured === true;
+          state.table = typeof s.table === 'string' ? s.table : '';
+          state.strength = Number.isInteger(s.strength) && s.strength >= 0 && s.strength <= 100 ? s.strength : DEFAULT;
+          state.picks = new Map(Array.isArray(s.picks) ? s.picks.filter(
+            row => Array.isArray(row) && typeof row[0] === 'string' && typeof row[1] === 'string') : []);
         }
-        return state;
-      } catch { return null; }
+      } catch {}
+      return state;
     }
-    function persist() {
-      try {
-        const value = JSON.stringify({enabled:state.enabled,bar:state.bar,records:[...state.records]});
-        storage.setItem(key,value);
-        raw = value;
-        return true;
-      } catch { return false; }
+    function save() {
+      try { window.localStorage.setItem(key,JSON.stringify({...state,picks:[...state.picks]})); }
+      catch {}
     }
-    function configure(enabled,bar) {
-      const s = read();
-      if (!s || !validBar(bar)) return false;
-      const before = {enabled:s.enabled,bar:s.bar};
-      s.enabled = enabled === true;
-      s.bar = String(bar);
-      if (persist()) return true;
-      Object.assign(s,before);
-      return false;
+    function images(table) {
+      return [...new Set(list(table?.tableitems).map(i=>art(i.get?.('avatar'))).filter(Boolean))].slice(0,150);
     }
-    function setTint(token, color) {
-      try { return token.save({tint_color:color}) !== false; }
-      catch { return false; }
+    function random(items) {
+      return items[Math.floor(Math.random() * items.length)];
     }
-    function applyPage(page,s,budget) {
-      const graphics = page?.thegraphics;
-      if (!Array.isArray(graphics?.models) || !page?.id) return;
-      for (const token of graphics.models) {
-        const id = String(token?.id ?? '');
-        if (!id || typeof token.get !== 'function' || typeof token.save !== 'function') continue;
-        const current = tint(token.get('tint_color'));
-        const r = s.records.get(id);
-        const objectLayer = token.get('layer') === 'objects';
-        const desired = s.enabled && objectLayer
-          ? colorFor(token.get('bar'+s.bar+'_value'),token.get('bar'+s.bar+'_max')) : null;
-        if (r && (r.manual || current !== r.applied)) {
-          if (!s.enabled) s.records.delete(id);
-          else if (!r.manual) { r.manual = true; r.page = String(page.id); }
-          else continue;
-          persist();
-          continue;
+    function imageToken(token) {
+      const type = token?.get?.('type');
+      return token?.get?.('layer') === 'objects' && (!type || type === 'image') &&
+        !token.get('cardid') && !!(token.get('imgsrc') || type === 'image');
+    }
+    const watched = new WeakSet();
+    function watch(token) {
+      if (watched.has(token) || typeof token.on !== 'function') return;
+      watched.add(token);
+      token.on('change',()=>{
+        if (!gm() || !state || state.bar === 'off' || !imageToken(token)) return;
+        if (life(token.get('bar'+state.bar+'_value'),token.get('bar'+state.bar+'_max')) === null &&
+            state.picks.delete(idOf(token))) save();
+      });
+    }
+    function compute(pages,pool) {
+      const byPage = new Map();
+      let changed = false;
+      if (state.bar === 'off' || !pool.length) return byPage;
+      for (const page of pages) {
+        const result = new Map();
+        for (const token of list(page.thegraphics)) {
+          if (!imageToken(token) || !idOf(token)) continue;
+          watch(token);
+          const id = idOf(token), hp = life(token.get('bar'+state.bar+'_value'),token.get('bar'+state.bar+'_max'));
+          if (hp === null) { if (state.picks.delete(id)) changed = true; continue; }
+          let src = state.picks.get(id);
+          if (!pool.includes(src)) { src = random(pool); state.picks.set(id,src); changed = true; }
+          const rate = depth(hp);
+          if (rate) result.set(id,[src,rate]);
         }
-        const next = desired || r?.original || current;
-        if (next === current) {
-          if (r && !desired) { s.records.delete(id); persist(); }
-          continue;
-        }
-        if (budget.remaining <= 0) continue;
-        const newRecord = {page:String(page.id),original:r?.original || current,applied:next,manual:false};
-        s.records.set(id,newRecord);
-        if (!persist()) {
-          if (r) s.records.set(id,r); else s.records.delete(id);
-          continue;
-        }
-        budget.remaining--;
-        if (!setTint(token,next)) {
-          if (r) s.records.set(id,r); else s.records.delete(id);
-          persist();
-        } else if (!desired) {
-          s.records.delete(id);
-          persist();
-        }
+        byPage.set(idOf(page),result);
       }
+      if (changed) save();
+      return byPage;
     }
-    function tick() {
-      const s = read();
-      if (!s || (!s.enabled && !s.records.size)) return;
-      const otherPages = w.d20?.Campaign?.pages?.models;
-      const loaded = new Map();
-      for (const page of [...(Array.isArray(otherPages) ? otherPages : []),active()]) {
-        if (page?.id && Array.isArray(page.thegraphics?.models)) loaded.set(String(page.id),page);
+    const cleanTint = c => /^#[0-9a-f]{6}$/i.test(c ?? '') ? c.toLowerCase() : 'transparent';
+    function cleanup(pages) {
+      if (!old?.records.size) return;
+      let remaining = 16, dirty = false;
+      for (const page of pages) for (const token of list(page.thegraphics)) {
+        const id = idOf(token), record = old.records.get(id);
+        if (!record || !remaining || typeof token.save !== 'function') continue;
+        const current = cleanTint(token.get('tint_color'));
+        // Only remove native tint previously written by 1.1.0, not unrelated GM artwork.
+        if (!record.manual && current !== 'transparent' && current === cleanTint(record.applied)) {
+          try { if (token.save({tint_color:'transparent'}) === false) continue; }
+          catch { continue; }
+          remaining--;
+        }
+        old.records.delete(id); dirty = true;
       }
-      const budget = {remaining:16};
-      loaded.forEach(page=>applyPage(page,s,budget));
+      if (dirty) try { window.localStorage.setItem(oldKey,JSON.stringify({...old,enabled:false,records:[...old.records]}));  }
+      catch {}
     }
-
-    function mount() {
-      const s = read();
-      const boxId = 'r20zim-hp-settings';
-      const existing = document.getElementById(boxId);
-      if (!s) { existing?.remove(); return; }
-      if (existing) {
-        existing.querySelector('select').value = s.enabled ? s.bar : 'off';
+    function pagesLoaded() {
+      const pages = new Map([...list(campaign()?.pages),active()].filter(
+        p=>idOf(p) && Array.isArray(p.thegraphics?.models)).map(p=>[idOf(p),p]));
+      return [...pages.values()];
+    }
+    function assignedPages() {
+      let overrides = campaign()?.get?.('playerspecificpages');
+      if (typeof overrides === 'string') try { overrides = JSON.parse(overrides); } catch { overrides = null; }
+      return new Set([campaign()?.get?.('playerpageid'), ...Object.values(overrides || {})].filter(
+        value=>typeof value === 'string' && value));
+    }
+    function handout() {
+      return list(campaign()?.handouts).find(m=>m.get?.('name') === TAG && m.get?.('inplayerjournals') === 'all');
+    }
+    function write(payload,enabled) {
+      const c = campaign(), entry = handout(), now = Date.now();
+      if (!entry) {
+        // Creation is triggered only by an enabled GM setting with a player-visible scene.
+        if (!enabled || creating > now || typeof c?.handouts?.create !== 'function') return;
+        creating = now + 15000;
+        try { c.handouts.create({name:TAG,archived:true,inplayerjournals:'all',controlledby:''}); }
+        catch {}
         return;
       }
-      const panel = document.querySelector('#settings-accordion, #mysettings');
-      if (!panel) return;
-      const title = [...panel.querySelectorAll('label, h2, h3, h4, h5, div, span, p, legend')].find(el =>
-        !el.children.length && /^(?:цвета полосок токена|token bar colou?rs)\s*:?$/i.test(el.textContent.trim()));
-      const box = document.createElement('div');
-      box.id = boxId;
-      box.style.cssText = 'display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:8px 0';
-      const label = document.createElement('label');
-      label.htmlFor = 'r20zim-hp-bar';
-      label.textContent = 'Окраска ХП';
-      label.style.margin = '0';
-      const bar = document.createElement('select');
-      bar.id = 'r20zim-hp-bar';
-      bar.style.cssText = 'width:auto;margin:0';
-      for (const n of ['off','1','2','3','4']) {
-        const option = document.createElement('option');
-        option.value = n;
-        option.textContent = n === 'off' ? 'Выкл.' : 'Полоса ' + n;
-        bar.append(option);
-      }
-      bar.value = s.enabled ? s.bar : 'off';
-      bar.addEventListener('change', () => {
-        const settings = read();
-        if (!settings || !configure(bar.value !== 'off',bar.value === 'off' ? settings.bar : bar.value)) {
-          window.alert('Не удалось сохранить настройку окраски.');
-          mount();
-          return;
+      if ((writtenId === idOf(entry) && written === payload) || now - writeAt < 1600 ||
+          typeof entry.updateBlobs !== 'function' || typeof entry.save !== 'function') return;
+      writeAt = now;
+      try {
+        entry.updateBlobs({notes:'R20ZIMMASK1:' + encodeURIComponent(payload)});
+        if (entry.save({notes:now},{error:()=>{writtenId = null;}}) !== false) {
+          written = payload; writtenId = idOf(entry);
         }
-        tick();
-      });
-      box.append(label,bar);
-      // Keep the control with the built-in token-bar settings when their heading is present.
-      const group = title?.closest('.form-group, .control-group');
-      if (group && panel.contains(group)) group.after(box);
-      else if (title) title.after(box);
-      else panel.prepend(box);
+      } catch {}
     }
-    const run = () => { mount(); tick(); };
-    setInterval(run, 1100);
+    function consume() {
+      const entry = handout(), now = Date.now();
+      if (!entry || typeof entry._getLatestBlob !== 'function') { received = null; syncRead = null; return; }
+      const rev = idOf(entry) + ':' + entry.get('notes');
+      if (syncRead === rev || now - syncAt < 900) return;
+      syncAt = now;
+      const version = ++serial;
+      try {
+        entry._getLatestBlob('notes',blob=>{
+          if (version !== serial || rev !== idOf(handout()) + ':' + handout()?.get('notes')) return;
+          const match = typeof blob === 'string' && blob.match(/R20ZIMMASK1:([^\s<>]+)/);
+          if (!match || match[1].length > 300000) { received = null; return; }
+          try {
+            const data = JSON.parse(decodeURIComponent(match[1]));
+            if (!Number.isInteger(data?.strength) || data.strength < 0 || data.strength > 100 ||
+                !Array.isArray(data.pages) || !Array.isArray(data.art)) throw new Error();
+            received = {strength:data.strength, pages:new Map(data.pages.filter(
+              row=>typeof row?.[0] === 'string' && Array.isArray(row[1])).map(([id,rows])=>[
+                id,new Map(rows.filter(row=>typeof row?.[0] === 'string' && art(data.art[row[1]]) &&
+                  Number.isInteger(row[2]) && row[2] >= 1 && row[2] <= 16).map(
+                    ([token,idx,d])=>[token,[art(data.art[idx]),d]]))
+              ]))};
+            syncRead = rev;
+          } catch { received = null; }
+        });
+      } catch {}
+    }
+    function publish(byPage,pages) {
+      if (!state.configured) return;
+      const assigned = assignedPages(), urls = [], index = new Map();
+      const shareable = pages.filter(p=>assigned.has(idOf(p)) && unlit(p) && byPage.has(idOf(p)));
+      const output = shareable.map(p=>[idOf(p),[...byPage.get(idOf(p))].map(([id,[url,rate]])=>{
+        if (!index.has(url)) { index.set(url,urls.length); urls.push(url); }
+        return [id,index.get(url),rate];
+      })]);
+      write(JSON.stringify({strength:output.length ? state.strength : 0,art:urls,pages:output}),output.length > 0);
+    }
+    // Lightweight, non-interactive canvas; positioned with Roll20's native pan/zoom.
+    let overlay, context, frame, lastDraw = 0, currentStrength = 0;
+    const cache = new Map();
+    function texture(src) {
+      if (cache.has(src)) return cache.get(src);
+      if (cache.size >= 160) cache.delete(cache.keys().next().value);
+      const img = new Image();
+      img.referrerPolicy = 'no-referrer';
+      img.decoding = 'async';
+      img.src = src;
+      cache.set(src,img);
+      return img;
+    }
+    function draw(now) {
+      frame = null;
+      if (!spriteById.size || !currentStrength) { overlay?.remove(); overlay = null; return; }
+      frame = requestAnimationFrame(draw);
+      if (now - lastDraw < 32) return;
+      lastDraw = now;
+      const page = active(), engine = w.d20?.engine;
+      const wrap = document.querySelector('#editor-wrapper .canvas-container');
+      const zoom = Number(engine?.canvasZoom), offset = engine?.currentCanvasOffset;
+      if (!page || idOf(page) !== scene || !wrap || !(zoom > 0) || !Number.isFinite(Number(offset?.[0])) ||
+          !Number.isFinite(Number(offset?.[1])) || (!gm() && !unlit(page))) {
+        overlay?.remove(); overlay = null; return;
+      }
+      if (!overlay || overlay.parentElement !== wrap) {
+        overlay?.remove();
+        overlay = document.createElement('canvas');
+        overlay.id = 'r20zim-injury-overlay';
+        overlay.setAttribute('aria-hidden','true');
+        overlay.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;z-index:2;pointer-events:none';
+        context = overlay.getContext('2d'); wrap.append(overlay);
+      }
+      if (!context) return;
+      const width = wrap.clientWidth, height = wrap.clientHeight, ratio = Math.min(window.devicePixelRatio || 1,2);
+      if (!width || !height) return;
+      if (overlay.width !== Math.round(width * ratio)) overlay.width = Math.round(width * ratio);
+      if (overlay.height !== Math.round(height * ratio)) overlay.height = Math.round(height * ratio);
+      context.setTransform(ratio,0,0,ratio,0,0);
+      context.clearRect(0,0,width,height);
+      for (const token of list(page.thegraphics)) {
+        const sprite = spriteById.get(idOf(token));
+        if (!sprite || !imageToken(token)) continue;
+        const graphic = token.view?.graphic;
+        if (graphic?.visible === false || graphic?.renderable === false) continue;
+        const val = (k,fallback) => {
+          const v = graphic?.get?.(k) ?? graphic?.[k] ?? token.get(k) ?? fallback;
+          return Number(v);
+        };
+        const tw = val('width') * zoom * Math.abs(val('scaleX',1));
+        const th = val('height') * zoom * Math.abs(val('scaleY',1));
+        const px = (val('left') - offset[0]) * zoom, py = (val('top') - offset[1]) * zoom;
+        const angle = Number(graphic?.get?.('angle') ?? graphic?.angle ?? token.get('rotation') ?? 0);
+        if (![tw,th,px,py,angle].every(Number.isFinite) || !(tw > 0 && th > 0)) continue;
+        const radius = Math.hypot(tw,th) / 2;
+        if (px + radius < 0 || py + radius < 0 || px - radius > width || py - radius > height) continue;
+        const img = texture(sprite[0]);
+        if (!img.complete || !img.naturalWidth) continue;
+        context.save();
+        context.translate(px,py); context.rotate(angle * Math.PI / 180);
+        context.scale(truthy(token.get('flipX')) ? -1 : 1,truthy(token.get('flipY')) ? -1 : 1);
+        context.globalAlpha = currentStrength / 100 * sprite[1] / 16;
+        context.drawImage(img,-tw/2,-th/2,tw,th);
+        context.restore();
+      }
+    }
+    function mount(tables) {
+      const panel = document.querySelector('#settings-accordion, #mysettings');
+      if (!panel || !gm()) { box?.remove(); return; }
+      if (!box?.isConnected) {
+        const title = [...panel.querySelectorAll('label,h2,h3,h4,h5,div,span,p,legend')].find(el =>
+          !el.children.length && /^(?:цвета полосок токена|token bar colou?rs)\s*:?$/i.test(el.textContent.trim()));
+        box = document.createElement('div'); box.id = 'r20zim-hp-settings';
+        box.style.cssText = 'display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:6px;margin:8px 0';
+        const field = (caption,el) => {
+          const label = document.createElement('label'); label.htmlFor = el.id; label.textContent = caption;
+          label.style.margin = '0'; el.style.cssText = 'min-width:0;width:100%;margin:0';
+          box.append(label,el);
+        };
+        const bar = document.createElement('select'); bar.id = 'r20zim-hp-bar';
+        for (const v of ['off','1','2','3','4']) bar.add(new Option(v === 'off' ? 'Выкл.' : 'Полоса '+v,v));
+        const table = document.createElement('select'); table.id = 'r20zim-injury-table';
+        const strength = document.createElement('input'); strength.id = 'r20zim-injury-strength';
+        strength.type = 'range'; strength.min = '0'; strength.max = '100'; strength.step = '1';
+        const score = document.createElement('output'); score.setAttribute('for',strength.id);
+        score.id = 'r20zim-injury-percent';
+        const status = document.createElement('small'); status.id = 'r20zim-injury-status';
+        status.style.gridColumn = '1 / -1';
+        field('Маски ранений',bar); field('Таблица масок',table); field('Макс. непрозрачность',strength);
+        box.append(score,status); score.style.gridColumn = '2';
+        bar.addEventListener('change',()=>{
+          if (bar.value !== 'off' && bar.value !== state.bar) state.picks.clear();
+          state.bar = bar.value; state.configured = true; save(); run();
+        });
+        table.addEventListener('change',()=>{ state.table = table.value; state.configured = true; state.picks.clear(); save(); run(); });
+        strength.addEventListener('input',()=>{
+          state.strength=Number(strength.value); currentStrength=state.strength;
+          score.textContent=state.strength+'%';
+          if (spriteById.size && !frame) frame=requestAnimationFrame(draw);
+        });
+        strength.addEventListener('change',()=>{ save(); run(); });
+        const group = title?.closest('.form-group,.control-group');
+        if (group && panel.contains(group)) group.after(box);
+        else if (title) title.after(box);
+        else panel.prepend(box);
+        tableStamp = null;
+      }
+      const bar = box.querySelector('#r20zim-hp-bar'), table = box.querySelector('#r20zim-injury-table');
+      const strength = box.querySelector('#r20zim-injury-strength');
+      const status = box.querySelector('#r20zim-injury-status');
+      const entries = tables.map(t=>[idOf(t),String(t.get('name') || 'Без названия')]);
+      const stamp = JSON.stringify(entries);
+      if (tableStamp !== stamp) {
+        tableStamp = stamp;
+        table.replaceChildren(new Option('Выбери таблицу',''),...entries.map(([id,name])=>new Option(name,id)));
+      }
+      bar.value = state.bar;
+      table.value = entries.some(([id])=>id===state.table) ? state.table : '';
+      if (document.activeElement !== strength) strength.value = String(state.strength);
+      box.querySelector('output').textContent = state.strength+'%';
+      const selected = tables.find(t=>idOf(t)===state.table);
+      status.textContent = state.bar === 'off' ? '' :
+        !selected ? 'Выбери вариативную таблицу с картинками.' :
+        !images(selected).length ? 'В таблице нет картинок по HTTPS.' :
+        !unlit(active()) ? 'На этой карте маски видит только ГМ: туман или свет.' : '';
+    }
+    let scene;
+    function run() {
+      if (!load()) return;
+      const page = active(), id = idOf(page);
+      if (gm()) {
+        const tables = list(campaign()?.rollabletables).filter(t=>idOf(t) && typeof t.get === 'function');
+        mount(tables);
+        const pages = pagesLoaded();
+        cleanup(pages);
+        const pool = images(tables.find(t=>idOf(t)===state.table));
+        const data = compute(pages,pool);
+        spriteById = data.get(id) ?? new Map();
+        currentStrength = state.strength;
+        publish(data,pages);
+      } else {
+        box?.remove();
+        consume();
+        spriteById = unlit(page) ? received?.pages.get(id) ?? new Map() : new Map();
+        currentStrength = received?.strength || 0;
+      }
+      if (scene !== id || !spriteById.size || !currentStrength) {
+        overlay?.remove(); overlay = null;
+      }
+      scene = id;
+      if (spriteById.size && currentStrength && !frame) frame = requestAnimationFrame(draw);
+    }
+    setInterval(run,450);
     return {run};
   })();
 
@@ -698,3 +878,4 @@
   hpSettings.run();
   refresh();
 })();
+
