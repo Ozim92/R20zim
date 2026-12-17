@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         R20zim
 // @namespace    https://github.com/Ozim92/R20zim
-// @version      1.0.1
+// @version      1.0.2
 // @description  Дополнения для Roll20: токены и иконки по URL, хомяк и JSON записок.
 // @homepageURL  https://github.com/Ozim92/R20zim
 // @supportURL   https://github.com/Ozim92/R20zim/issues
@@ -228,6 +228,11 @@
   const w = typeof unsafeWindow === 'undefined' ? window : unsafeWindow;
   const gm = () => w.is_gm === true;
   const active = () => w.d20?.Campaign?.activePage?.();
+  // This extra grid action is added by betteR20; hide just its standalone menu row.
+  const gridMenuStyle = document.createElement('style');
+  gridMenuStyle.textContent = '.context-menu .b20-grid-toggle-root { display: none !important; }';
+  document.head.append(gridMenuStyle);
+
   let lastUrl = '', point = null, mountedMenu;
   let loads = 0, indicator;
 
