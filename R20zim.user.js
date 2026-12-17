@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         R20zim Beta
 // @namespace    https://github.com/Ozim92/R20zim
-// @version      1.2.0-beta.1
+// @version      1.2.0-beta.2
 // @description  Дополнения для Roll20: токены и иконки по URL, хомяк и JSON записок.
 // @homepageURL  https://github.com/Ozim92/R20zim
 // @supportURL   https://github.com/Ozim92/R20zim/issues
@@ -97,7 +97,7 @@
   }
   const page = typeof unsafeWindow === 'undefined' ? window : unsafeWindow;
   const isGm = () => page.is_gm === true;
-  const getHandouts = () => isGm() ? page.d20?.Campaign?.handouts : null;
+  const getHandouts = () => isGm() ? (page.Campaign?.handouts ?? page.currentPlayer?.d20?.Campaign?.handouts ?? page.d20?.Campaign?.handouts) : null;
   function lookup(row) {
     const id = row.getAttribute('data-itemid') || row.getAttribute('data-handoutid') || row.querySelector('[data-handoutid]')?.getAttribute('data-handoutid');
     return id ? getHandouts()?.get(id) : null;
@@ -227,7 +227,13 @@
   if (typeof document === 'undefined') return;
   const w = typeof unsafeWindow === 'undefined' ? window : unsafeWindow;
   const gm = () => w.is_gm === true;
-  const active = () => w.d20?.Campaign?.activePage?.();
+  const campaigns = () => [...new Set([w.Campaign,w.currentPlayer?.d20?.Campaign,w.d20?.Campaign].filter(Boolean))];
+  const active = () => {
+    for (const c of campaigns()) {
+      const p = c.activePage?.();
+      if (p?.id) return p;
+    }
+  };
   // This extra grid action is added by betteR20; hide just its standalone menu row.
   const gridMenuStyle = document.createElement('style');
   gridMenuStyle.textContent = '.context-menu .b20-grid-toggle-root { display: none !important; }';
@@ -484,10 +490,33 @@
     const TAG = 'R20zim • Маски ранений (служебная запись)';
     const DEFAULT = 35;
     const validBar = v => /^(off|[1234])$/.test(v);
-    const list = collection => Array.isArray(collection?.models) ? collection.models : [];
-    const campaign = () => w.d20?.Campaign;
+    const list = collection => {
+      if (Array.isArray(collection)) return collection;
+      if (Array.isArray(collection?.models) && collection.models.length) return collection.models;
+      if (typeof collection?.at === 'function' && Number.isSafeInteger(collection.length) &&
+          collection.length > 0 && collection.length <= 10000) {
+        return Array.from({length:collection.length},(_,i)=>collection.at(i)).filter(Boolean);
+      }
+      return [];
+    };
+    const campaign = () => campaigns().find(c=>c.pages && typeof c.get === 'function') ?? campaigns()[0];
     const campaignId = () => w.campaign_id || campaign()?.id;
-    const idOf = m => String(m?.id ?? '');
+    const value = (m,key) => m?.get?.(key) ?? m?.attributes?.[key] ?? m?.[key];
+    const idOf = m => String(m?.id ?? value(m,'id') ?? value(m,'_id') ?? '');
+    function tablesForCampaign() {
+      const rows = new Map();
+      let ready = false;
+      for (const c of campaigns()) {
+        const tables = c.rollabletables ?? c.rollableTables;
+        if (!tables) continue;
+        ready = true;
+        for (const t of list(tables)) {
+          const id = idOf(t);
+          if (id && (!rows.has(id) || (!images(rows.get(id)).length && images(t).length))) rows.set(id,t);
+        }
+      }
+      return {rows:[...rows.values()],ready};
+    }
     const truthy = v => v === true || v === 1 || v === '1' || v === 'true';
     const numerical = v => /^[-+]?\d+(?:[.,]\d+)?$/.test(String(v ?? '').trim())
       ? Number(String(v).trim().replace(',', '.')) : NaN;
@@ -548,7 +577,7 @@
       catch {}
     }
     function images(table) {
-      return [...new Set(list(table?.tableitems).map(i=>art(i.get?.('avatar'))).filter(Boolean))].slice(0,150);
+      return [...new Set(list(table?.tableitems ?? table?.tableItems).map(i=>art(value(i,'avatar'))).filter(Boolean))].slice(0,150);
     }
     function random(items) {
       return items[Math.floor(Math.random() * items.length)];
@@ -698,7 +727,7 @@
       frame = requestAnimationFrame(draw);
       if (now - lastDraw < 32) return;
       lastDraw = now;
-      const page = active(), engine = w.d20?.engine;
+      const page = active(), engine = w.currentPlayer?.d20?.engine ?? w.d20?.engine;
       const wrap = document.querySelector('#editor-wrapper .canvas-container');
       const zoom = Number(engine?.canvasZoom), offset = engine?.currentCanvasOffset;
       if (!page || idOf(page) !== scene || !wrap || !(zoom > 0) || !Number.isFinite(Number(offset?.[0])) ||
@@ -746,7 +775,7 @@
         context.restore();
       }
     }
-    function mount(tables) {
+    function mount(tables,ready) {
       const panel = document.querySelector('#settings-accordion, #mysettings');
       if (!panel || !gm()) { box?.remove(); return; }
       if (!box?.isConnected) {
@@ -790,7 +819,7 @@
       const bar = box.querySelector('#r20zim-hp-bar'), table = box.querySelector('#r20zim-injury-table');
       const strength = box.querySelector('#r20zim-injury-strength');
       const status = box.querySelector('#r20zim-injury-status');
-      const entries = tables.map(t=>[idOf(t),String(t.get('name') || 'Без названия')]);
+      const entries = tables.map(t=>[idOf(t),String(value(t,'name') || 'Без названия')]);
       const stamp = JSON.stringify(entries);
       if (tableStamp !== stamp) {
         tableStamp = stamp;
@@ -801,7 +830,10 @@
       if (document.activeElement !== strength) strength.value = String(state.strength);
       box.querySelector('output').textContent = state.strength+'%';
       const selected = tables.find(t=>idOf(t)===state.table);
-      status.textContent = state.bar === 'off' ? '' :
+      status.textContent = !tables.length ?
+        (ready ? 'Таблиц пока не видно. Проверь «Колоды и таблицы» в этой игре.' :
+          'Roll20 ещё не предоставил список. Открой «Колоды и таблицы» и вернись сюда.') :
+        state.bar === 'off' ? '' :
         !selected ? 'Выбери вариативную таблицу с картинками.' :
         !images(selected).length ? 'В таблице нет картинок по HTTPS.' :
         !unlit(active()) ? 'На этой карте маски видит только ГМ: туман или свет.' : '';
@@ -811,8 +843,8 @@
       if (!load()) return;
       const page = active(), id = idOf(page);
       if (gm()) {
-        const tables = list(campaign()?.rollabletables).filter(t=>idOf(t) && typeof t.get === 'function');
-        mount(tables);
+        const {rows:tables,ready} = tablesForCampaign();
+        mount(tables,ready);
         const pages = pagesLoaded();
         cleanup(pages);
         const pool = images(tables.find(t=>idOf(t)===state.table));
