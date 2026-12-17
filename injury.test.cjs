@@ -8,7 +8,7 @@ function model(id,a) {
   return {id,a,get(k){return a[k];},on(_e,f){handlers.push(f);},save(p){Object.assign(a,p);handlers.forEach(f=>f());}};
 }
 function setup(isGM=true) {
-  const store = new Map(), doc = {querySelector(){return null;}};
+  const store = new Map(), doc = {querySelector(){return null;},getElementById:id=>id==='babylonCanvas'?{}:null};
   const models = {models:[]};
   const c = Object.assign(model('campaign',{playerpageid:'p'}),{handouts:models, pages:{models:[]}});
   const w = {d20:{Campaign:c}};
@@ -18,7 +18,7 @@ function setup(isGM=true) {
     getItem:k=>store.get(k) || null,setItem:(k,v)=>store.set(k,v)
   }}, setInterval:()=>0, requestAnimationFrame:()=>1};
   const api = vm.runInNewContext(script.replace('return {run};',
-    'return {run,life,depth,art,images,tablesForCampaign,poolFor,nativeAttrs,foregroundLink,runNative,watchNativeChanges,unlit,load,compute,cleanup,publish,consume,received:()=>received};'),context);
+    'return {run,life,depth,art,images,tablesForCampaign,poolFor,nativeAttrs,tokenLayerLink,runNative,watchNativeChanges,load,compute};'),context);
   const p = (id,tokens,extra={})=>Object.assign(model(id,{dynamic_lighting_enabled:false,showdarkness:false,...extra}),{
     thegraphics:{models:tokens}
   });
@@ -49,47 +49,7 @@ test('mask sticks on damage/heal; clearing HP invalidates; rerolls into selected
   a.save({bar1_max:20}); assert.equal(api.compute(pages,[two]).get('p').get('a')[0],two);
   state.bar='off'; assert.equal(api.compute(pages,[two]).size,0);
 });
-test('legacy tint clears across page revisit without touching unrelated manual color',()=>{
-  const {api,p,token,store}=setup();
-  const a=token('a',{tint_color:'#ff7777'});
-  const b=token('b',{tint_color:'#451234'});
-  store.set('r20zim-health-tint-v2:campaign',JSON.stringify({enabled:true,bar:'1',records:[['a',{page:'p',applied:'#ff7777'}]]}));
-  api.load(); api.cleanup([p('q',[b])]);
-  assert.equal(a.get('tint_color'),'#ff7777');
-  api.cleanup([p('p',[a,b])]);
-  assert.equal(a.get('tint_color'),'transparent');
-  assert.equal(b.get('tint_color'),'#451234');
-});
-test('player payload contains only visual stages on assigned fog-free pages; ignores GM layer',()=>{
-  const {api,p,token,models}=setup();
-  const rec=model('shared',{name:'R20zim • Маски ранений (служебная запись)',inplayerjournals:'all'});
-  rec.updateBlobs=o=>{rec.blob=o.notes;}; models.models.push(rec);
-  const s=api.load(); Object.assign(s,{bar:'1',configured:true});
-  const pages=[
-    p('p',[token('public',{bar1_value:27,bar1_max:61}),token('secret',{layer:'gmlayer',bar1_value:0})]),
-    p('unassigned',[token('npc-other',{bar1_value:0})]),
-    p('lit',[token('npc-lit',{bar1_value:0})],{dynamic_lighting_enabled:true})
-  ];
-  api.publish(api.compute(pages,[one,two]),pages);
-  const raw=decodeURIComponent(rec.blob.split(':').slice(1).join(':'));
-  assert.ok(raw.includes('"public"'));
-  for (const value of ['27','61','secret','unassigned','npc-other','npc-lit']) assert.ok(!raw.includes(value),value);
-  assert.equal(api.unlit(p('f',[],{showdarkness:true})),false);
-  assert.equal(api.unlit(p('u',[],{dynamic_lighting_enabled:undefined})),false);
-  assert.equal(api.art('javascript:alert(1)'),'');
-});
-test('reads a shared visual state in the player client',()=>{
-  const {api,models}=setup(false);
-  api.load();
-  const rec=model('shared',{name:'R20zim • Маски ранений (служебная запись)',inplayerjournals:'all',notes:123});
-  rec._getLatestBlob=(_key,fn)=>fn('R20ZIMMASK1:'+encodeURIComponent(JSON.stringify({
-    strength:42,art:[one],pages:[['p',[['target',0,12]]]]
-  })));
-  models.models.push(rec);
-  api.consume();
-  assert.equal(api.received().strength,42);
-  assert.equal(api.received().pages.get('p').get('target')[0],one);
-});
+
 test('finds Roll20 tables before betteR20 publishes its d20 alias',()=>{
   const {api,w}=setup();
   delete w.d20;
@@ -136,7 +96,7 @@ test('Jumpgate mask follows the live camera through pan, zoom, and different can
   assert.deepEqual(actual(),[75,145,70,140]);
 });
 
-test('native masks stage on GM layer, move below darkness, follow geometry and never touch decor',()=>{
+test('native masks stage invisibly, move to the token layer, follow geometry and never touch decor',()=>{
   const {api,w,p,token}=setup();
   w.currentPlayer={id:'gm-id'};
   const original=token('unit',{left:300,top:405,width:140,height:70,rotation:15,bar1_value:0});
@@ -160,11 +120,14 @@ test('native masks stage on GM layer, move below darkness, follow geometry and n
   assert.equal(mask.get('renderAsScenery'),true);
   assert.equal(mask.get('renderAsDarkness'),false);
   tick();
-  assert.equal(mask.get('layer'),'foreground');
+  assert.equal(mask.get('layer'),'objects');
   assert.equal(mask.get('baseOpacity'),0.42);
   assert.equal(mask.get('controlledby'),'');
   assert.equal(mask.get('fadeOnOverlap'),false);
-  assert.equal(mask.get('lockMovement'),true);
+  assert.equal(mask.get('lockMovement'),false)
+  assert.equal(mask.get('emits_bright_light'),false)
+  assert.equal(mask.get('has_bright_light_vision'),false)
+  assert.equal(api.compute([page],[one]).get('p').has('generated'),false);
   original.save({left:600,width:210,rotation:30});
   tick();
   assert.equal(mask.get('left'),600);
@@ -183,8 +146,8 @@ test('native refuses promotion without scenery flag and ignores foreign masks',(
   const {api,w,p,token}=setup();
   w.currentPlayer={id:'owner'};
   const a=token('a',{left:44,top:55,width:70,height:70,bar1_value:0});
-  const marker=(id,owner,flag)=>token(id,{name:'R20zim · Маска ранений',layer:'gmlayer',
-    gmnotes:'R20ZIMFG1:'+owner+':a',baseOpacity:0,renderAsScenery:flag});
+  const marker=(id,owner,flag)=>token(id,{name:'R20zim Test · Маска ранений',layer:'gmlayer',
+    gmnotes:'R20ZIMTL1:'+owner+':a',baseOpacity:0,renderAsScenery:flag});
   const mask=marker('mask','owner',false);
   const foreign=marker('foreign','other',true);
   foreign.save=foreign.destroy=()=>assert.fail('another GM’s mask touched');
@@ -199,8 +162,8 @@ test('native removes the old-map mask before staging at the destination',()=>{
   const {api,w,p,token}=setup();
   w.currentPlayer={id:'gm'};
   const order=[];
-  const old=token('mask',{name:'R20zim · Маска ранений',layer:'foreground',
-    gmnotes:'R20ZIMFG1:gm:unit',renderAsScenery:true});
+  const old=token('mask',{name:'R20zim Test · Маска ранений',layer:'objects',
+    gmnotes:'R20ZIMTL1:gm:unit',renderAsScenery:true});
   const from=p('from',[old]);
   old.destroy=opts=>{order.push('remove');from.thegraphics.models.length=0;opts.success();};
   const unit=token('unit',{left:70,top:70,width:70,height:70,bar1_value:0});
@@ -216,7 +179,7 @@ test('native removes the old-map mask before staging at the destination',()=>{
 
 test('remote token moves, resize and HP changes reconcile without waiting for a timer',()=>{
   const {api,token,microtasks}=setup();
-  const state=api.load(); state.foreground=true;
+  const state=api.load(); state.page='p';
   let handler;
   api.watchNativeChanges({on(events,fn) {
     for (const name of ['change:left','change:top','change:width','change:bar1_value','remove']) assert.ok(events.includes(name));
@@ -238,4 +201,44 @@ test('returns keyboard focus from add-on settings only on a map click',()=>{
   release({target:{closest:()=>true}}); assert.equal(blurs,1);
   document.activeElement.closest=()=>false;
   release({target:{closest:()=>true}}); assert.equal(blurs,1);
+});
+
+test('only creates masks on opted-in page and leaves originals untouched',()=>{
+  const {api,w,c,p,token,active}=setup();
+  w.currentPlayer={id:'gm'};
+  const make=id=>token(id,{left:70,top:70,width:70,height:70,bar1_value:0});
+  const a=make('a'), b=make('b');
+  const first=p('p',[a]), other=p('q',[b]);
+  const created=[];
+  first.thegraphics.create=(attrs,opts)=>{created.push(attrs);opts.success();};
+  other.thegraphics.create=()=>assert.fail('unselected page affected');
+  c.pages.models.push(first,other); active(first);
+  a.save=b.save=()=>assert.fail('original modified');
+  api.run(); assert.equal(created.length,0);
+  Object.assign(api.load(),{bar:'1',page:'p'});
+  api.run();
+  assert.equal(created.length,1);
+  assert.match(created[0].gmnotes,/:a$/);
+  assert.equal(created[0].baseOpacity,0);
+  assert.equal(created[0].controlledby,'');
+});
+
+test('newest position reconciles after acknowledgement without duplicate save',()=>{
+  const {api,w,c,p,token,active,microtasks}=setup();
+  w.currentPlayer={id:'gm'};
+  const a=token('a',{left:10,top:70,width:70,height:70,bar1_value:0});
+  const page=p('p',[a]); c.pages.models.push(page); active(page);
+  const state=api.load(); Object.assign(state,{bar:'1',page:'p'});
+  const attributes=api.nativeAttrs(a,[api.poolFor([],state.table)[0],16],35);
+  const mask=model('mask',{...attributes,name:'R20zim Test · Маска ранений',gmnotes:'R20ZIMTL1:gm:a'});
+  page.thegraphics.models.push(mask);
+  const pending=[];
+  mask.save=(attrs,opts)=>pending.push({attrs,opts});
+  a.a.left=20; api.run(); assert.equal(pending.length,1);
+  a.a.left=30; api.run(); assert.equal(pending.length,1);
+  Object.assign(mask.a,pending[0].attrs);pending[0].opts.success();
+  assert.equal(microtasks.length,1); microtasks.shift()();
+  assert.equal(pending.length,2); assert.equal(pending[1].attrs.left,30);
+  Object.assign(mask.a,pending[1].attrs);pending[1].opts.success();
+  assert.equal(microtasks.length,0); api.run(); assert.equal(pending.length,2);
 });

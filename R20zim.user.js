@@ -1,12 +1,12 @@
 // ==UserScript==
-// @name         R20zim Texture Preview
+// @name         R20zim Token Layer Preview
 // @namespace    https://github.com/Ozim92/R20zim
-// @version      1.4.0-beta.2
+// @version      1.4.0-beta.3
 // @description  Дополнения для Roll20: токены и иконки по URL, хомяк и JSON записок.
 // @homepageURL  https://github.com/Ozim92/R20zim
 // @supportURL   https://github.com/Ozim92/R20zim/issues
-// @updateURL    https://raw.githubusercontent.com/Ozim92/R20zim/token-texture-preview/R20zim.user.js
-// @downloadURL  https://raw.githubusercontent.com/Ozim92/R20zim/token-texture-preview/R20zim.user.js
+// @updateURL    https://raw.githubusercontent.com/Ozim92/R20zim/token-layer-preview/R20zim.user.js
+// @downloadURL  https://raw.githubusercontent.com/Ozim92/R20zim/token-layer-preview/R20zim.user.js
 // @match        https://app.roll20.net/editor*
 // @grant        unsafeWindow
 // @run-at       document-idle
@@ -537,7 +537,6 @@ function startR20zimBeta() {
   }
 
   const hpSettings = (() => {
-    const TAG = 'R20zim • Маски ранений (служебная запись)';
     const DEFAULT = 35;
     const PRESET = ':death-way:';
     const preset = Array.from({length:30},(_,i)=>
@@ -588,37 +587,20 @@ function startR20zimBeta() {
         return u.protocol === 'https:' && !u.username && !u.password ? u.href : '';
       } catch { return ''; }
     };
-    const unlit = page => {
-      const flags = ['showdarkness','showlighting','dynamic_lighting_enabled','adv_fow_enabled','lightenforcelos'];
-      return typeof page?.get === 'function' &&
-        // Unknown renderer/page configuration fails closed on player views.
-        page.get('dynamic_lighting_enabled') !== undefined && page.get('showdarkness') !== undefined &&
-        !flags.some(k => truthy(page.get(k))) &&
-        [undefined,null,'none'].includes(page.get('darknessEffect'));
-    };
-    let key, state, oldKey, old, spriteById = new Map();
-    let box, tableStamp, creating = 0, written = '', writtenId, writeAt = 0;
-    let syncRead, received, syncAt = 0, serial = 0;
+    let key, state, box, tableStamp;
     function load() {
       const id = campaignId();
       if (!id) return null;
-      const k = 'r20zim-injury-v1:' + id;
+      const k = 'r20zim-injury-token-test-v1:' + id;
       if (key === k) return state;
-      key = k; oldKey = 'r20zim-health-tint-v2:' + id;
-      state = {bar:'off',table:PRESET,strength:DEFAULT,configured:false,foreground:false,picks:new Map()};
-      old = null; received = null; syncRead = null; serial++;
-      written = ''; writtenId = null; writeAt = 0; creating = 0;
+      key = k;
+      state = {bar:'off',table:PRESET,strength:DEFAULT,page:'',picks:new Map()};
       if (!gm()) return state;
       try {
         const s = JSON.parse(window.localStorage.getItem(key) || '{}');
-        const legacy = JSON.parse(window.localStorage.getItem(oldKey) || '{}');
-        old = {...legacy, records:new Map(Array.isArray(legacy.records) ? legacy.records.filter(
-          row => Array.isArray(row) && typeof row[0] === 'string' && row[1]?.page
-        ) : [])};
         if (s && typeof s === 'object') {
-          state.bar = validBar(s.bar) ? s.bar : legacy.enabled && /^[1234]$/.test(legacy.bar) ? legacy.bar : 'off';
-          state.configured = s.configured === true;
-          state.foreground = s.foreground === true;
+          state.bar = validBar(s.bar) ? s.bar : 'off';
+          state.page = nativeId(s.page) ? s.page : '';
           state.table = typeof s.table === 'string' && s.table ? s.table : PRESET;
           state.strength = Number.isInteger(s.strength) && s.strength >= 0 && s.strength <= 100 ? s.strength : DEFAULT;
           state.picks = new Map(Array.isArray(s.picks) ? s.picks.filter(
@@ -660,7 +642,7 @@ function startR20zimBeta() {
       for (const page of pages) {
         const result = new Map();
         for (const token of list(page.thegraphics)) {
-          if (!imageToken(token) || !idOf(token)) continue;
+          if (!imageToken(token) || !idOf(token) || tokenLayerLink(token)) continue;
           watch(token);
           const id = idOf(token), hp = life(token.get('bar'+state.bar+'_value'),token.get('bar'+state.bar+'_max'));
           if (hp === null) { if (state.picks.delete(id)) changed = true; continue; }
@@ -674,34 +656,16 @@ function startR20zimBeta() {
       if (changed) save();
       return byPage;
     }
-    const cleanTint = c => /^#[0-9a-f]{6}$/i.test(c ?? '') ? c.toLowerCase() : 'transparent';
-    function cleanup(pages) {
-      if (!old?.records.size) return;
-      let remaining = 16, dirty = false;
-      for (const page of pages) for (const token of list(page.thegraphics)) {
-        const id = idOf(token), record = old.records.get(id);
-        if (!record || !remaining || typeof token.save !== 'function') continue;
-        const current = cleanTint(token.get('tint_color'));
-        // Only remove native tint previously written by 1.1.0, not unrelated GM artwork.
-        if (!record.manual && current !== 'transparent' && current === cleanTint(record.applied)) {
-          try { if (token.save({tint_color:'transparent'}) === false) continue; }
-          catch { continue; }
-          remaining--;
-        }
-        old.records.delete(id); dirty = true;
-      }
-      if (dirty) try { window.localStorage.setItem(oldKey,JSON.stringify({...old,enabled:false,records:[...old.records]}));  }
-      catch {}
-    }
     function pagesLoaded() {
       const pages = new Map([...list(campaign()?.pages),active()].filter(
         p=>idOf(p) && Array.isArray(p.thegraphics?.models)).map(p=>[idOf(p),p]));
       return [...pages.values()];
     }
-    const foregroundName = 'R20zim · Маска ранений';
+    const testMaskName = 'R20zim Test · Маска ранений';
     const nativeId = v => /^[\w-]{1,128}$/.test(v);
     const nativeWrites = new WeakMap(), nativeCreates = new Map();
-    let nativeIssue = '', nativeQueued = false, nativeAllowedCampaign = null;
+    let nativeIssue = '', nativeQueued = false;
+    const needsRetry = new WeakSet();
     const watchedGraphics = new WeakSet();
     const motionFields = ['left','top','width','height','scaleX','scaleY','rotation','flipX','flipY',
       'fliph','flipv','layer', ...['1','2','3','4'].flatMap(n=>['bar'+n+'_value','bar'+n+'_max'])];
@@ -714,7 +678,7 @@ function startR20zimBeta() {
       if (!graphics || typeof graphics.on !== 'function' || watchedGraphics.has(graphics)) return;
       watchedGraphics.add(graphics);
       graphics.on('add remove '+motionFields.map(k=>'change:'+k).join(' '),model=>{
-        if (!state?.foreground || foregroundLink(model)) return;
+        if (!state?.page || tokenLayerLink(model)) return;
         queueNative();
       });
     }
@@ -722,30 +686,12 @@ function startR20zimBeta() {
       const owner = idOf(w.currentPlayer);
       return nativeId(owner) ? owner : '';
     }
-    function supportsForeground() {
-      const id = campaignId();
-      if (!id || !document.getElementById('babylonCanvas') || !nativeOwner()) return false;
-      // The normal editor must expose this layer to the GM; a stored campaign
-      // visibility flag alone doesn't establish access to the paid layer.
-      if (nativeAllowedCampaign !== id) {
-        const controls = document.querySelectorAll(
-          'button[data-layer="foreground"], a[data-layer="foreground"], li[data-layer="foreground"], ' +
-          '[role="menuitem"][data-layer="foreground"], [data-layername="foreground"], [data-layer-name="foreground"], ' +
-          '.chooseforeground, .chooseforegroundlayer, .choose-foreground, [data-action="foreground"], ' +
-          '[role="menuitem"][aria-label="Foreground"], [role="menuitem"][aria-label="Передний слой"]'
-        );
-        const usable = [...controls].some(el=>el.getClientRects().length &&
-          !el.closest(':disabled,[aria-disabled="true"],.disabled,.locked,[data-disabled="true"]'));
-        if (w.currentEditingLayer === 'foreground' || usable) nativeAllowedCampaign = id;
-      }
-      return nativeAllowedCampaign === id;
-    }
-    function foregroundLink(model) {
-      if (value(model,'name') !== foregroundName || !['gmlayer','foreground'].includes(value(model,'layer'))) return null;
+    function tokenLayerLink(model) {
+      if (value(model,'name') !== testMaskName || !['gmlayer','objects'].includes(value(model,'layer'))) return null;
       let note = value(model,'gmnotes');
       if (typeof note !== 'string' || note.length > 600) return null;
       try { note = decodeURIComponent(note); } catch { return null; }
-      const found = /^R20ZIMFG1:([\w-]{1,128}):([\w-]{1,128})$/.exec(note.trim().replace(/^<p>([^<]+)<\/p>$/i,'$1'));
+      const found = /^R20ZIMTL1:([\w-]{1,128}):([\w-]{1,128})$/.exec(note.trim().replace(/^<p>([^<]+)<\/p>$/i,'$1'));
       return found ? {owner:found[1], token:found[2]} : null;
     }
     function nativeAttrs(token,sprite,strength) {
@@ -762,8 +708,9 @@ function startR20zimBeta() {
         flipX:truthy(value(token,'flipX') ?? value(token,'fliph')),
         flipY:truthy(value(token,'flipY') ?? value(token,'flipv')),
         imgsrc:sprite[0],baseOpacity:Math.round(strength * sprite[1] * 100/16)/10000,
-        layer:'foreground',renderAsScenery:true,renderAsDarkness:false,
-        fadeOnOverlap:false,lockMovement:true,disableSnapping:true,disableTokenMenu:true,
+        layer:'objects',renderAsScenery:true,renderAsDarkness:false,
+        fadeOnOverlap:false,lockMovement:false,disableSnapping:true,disableTokenMenu:true,isdrawing:true,
+        has_bright_light_vision:false,has_night_vision:false,emits_bright_light:false,emits_low_light:false,
         controlledby:'',represents:'',showname:false,showplayers_name:false};
     }
     function runNative(pages,byPage,enable,strength=state?.strength ?? 0) {
@@ -773,11 +720,12 @@ function startR20zimBeta() {
       let budget = 10;
       for (const [key,until] of nativeCreates) if (until<=now) nativeCreates.delete(key);
       function modify(m,method,attrs) {
-        if (budget <= 0 || (nativeWrites.get(m) || 0)>now || typeof m[method]!=='function') return;
+        if ((nativeWrites.get(m) || 0)>now) { needsRetry.add(m); return; }
+        if (budget <= 0 || typeof m[method]!=='function') return;
         budget--;
         nativeWrites.set(m,now+10000);
-        const callbacks = {wait:true,success:()=>nativeWrites.delete(m),
-          error:()=>{nativeWrites.set(m,Date.now()+10000);nativeIssue='Roll20 не сохранил служебную маску.';}};
+        const callbacks = {wait:true,success:()=>{nativeWrites.delete(m); if (needsRetry.delete(m)) queueNative();},
+          error:()=>{needsRetry.delete(m);nativeWrites.set(m,Date.now()+10000);nativeIssue='Roll20 не сохранил служебную маску.';}};
         try {
           const result = method === 'save' ? m.save(attrs,callbacks) : m.destroy(callbacks);
           if (result === false) callbacks.error();
@@ -789,7 +737,7 @@ function startR20zimBeta() {
         if (enable) watchNativeChanges(graphics);
         const tokens = new Map(), masks = new Map(), occupied = new Set();
         for (const m of list(graphics)) {
-          const link = foregroundLink(m);
+          const link = tokenLayerLink(m);
           if (!link) { if (imageToken(m)) tokens.set(idOf(m),m); continue; }
           if (link.owner === owner) {
             if (!masks.has(link.token)) masks.set(link.token,[]);
@@ -810,7 +758,7 @@ function startR20zimBeta() {
           desired.delete(token);
           // Don't publish above the darkness if Roll20 didn't keep the staging flag.
           if (!truthy(value(mask,'renderAsScenery')) || truthy(value(mask,'renderAsDarkness'))) {
-            nativeIssue = 'Roll20 не подтвердил «Below Darkness»; маска скрыта.';
+            nativeIssue = 'Roll20 не подтвердил параметры видимости; маска скрыта.';
             if (value(mask,'layer') !== 'gmlayer' || Number(value(mask,'baseOpacity')) !== 0)
               modify(mask,'save',{layer:'gmlayer',baseOpacity:0,renderAsScenery:true,renderAsDarkness:false});
             continue;
@@ -832,158 +780,13 @@ function startR20zimBeta() {
             nativeCreates.set(key,Date.now()+20000); nativeIssue='Roll20 не создал служебную маску.';
           }};
           try {
-            if (graphics.create({...attrs,page_id:idOf(page),name:foregroundName,
-              gmnotes:'R20ZIMFG1:'+owner+':'+token,baseOpacity:0,layer:'gmlayer'},options) === false)
+            if (graphics.create({...attrs,page_id:idOf(page),name:testMaskName,
+              gmnotes:'R20ZIMTL1:'+owner+':'+token,baseOpacity:0,layer:'gmlayer'},options) === false)
               options.error();
           } catch { options.error(); }
         });
       }
       deferred.forEach(apply=>apply());
-    }
-    function assignedPages() {
-      let overrides = campaign()?.get?.('playerspecificpages');
-      if (typeof overrides === 'string') try { overrides = JSON.parse(overrides); } catch { overrides = null; }
-      return new Set([campaign()?.get?.('playerpageid'), ...Object.values(overrides || {})].filter(
-        value=>typeof value === 'string' && value));
-    }
-    function handout() {
-      return list(campaign()?.handouts).find(m=>m.get?.('name') === TAG && m.get?.('inplayerjournals') === 'all');
-    }
-    function write(payload,enabled) {
-      const c = campaign(), entry = handout(), now = Date.now();
-      if (!entry) {
-        // Creation is triggered only by an enabled GM setting with a player-visible scene.
-        if (!enabled || creating > now || typeof c?.handouts?.create !== 'function') return;
-        creating = now + 15000;
-        try { c.handouts.create({name:TAG,archived:true,inplayerjournals:'all',controlledby:''}); }
-        catch {}
-        return;
-      }
-      if ((writtenId === idOf(entry) && written === payload) || now - writeAt < 1600 ||
-          typeof entry.updateBlobs !== 'function' || typeof entry.save !== 'function') return;
-      writeAt = now;
-      try {
-        entry.updateBlobs({notes:'R20ZIMMASK1:' + encodeURIComponent(payload)});
-        if (entry.save({notes:now},{error:()=>{writtenId = null;}}) !== false) {
-          written = payload; writtenId = idOf(entry);
-        }
-      } catch {}
-    }
-    function consume() {
-      const entry = handout(), now = Date.now();
-      if (!entry || typeof entry._getLatestBlob !== 'function') { received = null; syncRead = null; return; }
-      const rev = idOf(entry) + ':' + entry.get('notes');
-      if (syncRead === rev || now - syncAt < 900) return;
-      syncAt = now;
-      const version = ++serial;
-      try {
-        entry._getLatestBlob('notes',blob=>{
-          if (version !== serial || rev !== idOf(handout()) + ':' + handout()?.get('notes')) return;
-          const match = typeof blob === 'string' && blob.match(/R20ZIMMASK1:([^\s<>]+)/);
-          if (!match || match[1].length > 300000) { received = null; return; }
-          try {
-            const data = JSON.parse(decodeURIComponent(match[1]));
-            if (!Number.isInteger(data?.strength) || data.strength < 0 || data.strength > 100 ||
-                !Array.isArray(data.pages) || !Array.isArray(data.art)) throw new Error();
-            received = {strength:data.strength, pages:new Map(data.pages.filter(
-              row=>typeof row?.[0] === 'string' && Array.isArray(row[1])).map(([id,rows])=>[
-                id,new Map(rows.filter(row=>typeof row?.[0] === 'string' && art(data.art[row[1]]) &&
-                  Number.isInteger(row[2]) && row[2] >= 1 && row[2] <= 16).map(
-                    ([token,idx,d])=>[token,[art(data.art[idx]),d]]))
-              ]))};
-            syncRead = rev;
-          } catch { received = null; }
-        });
-      } catch {}
-    }
-    function publish(byPage,pages) {
-      if (!state.configured) return;
-      const assigned = assignedPages(), urls = [], index = new Map();
-      const shareable = pages.filter(p=>assigned.has(idOf(p)) && unlit(p) && byPage.has(idOf(p)));
-      const output = shareable.map(p=>[idOf(p),[...byPage.get(idOf(p))].map(([id,[url,rate]])=>{
-        if (!index.has(url)) { index.set(url,urls.length); urls.push(url); }
-        return [id,index.get(url),rate];
-      })]);
-      write(JSON.stringify({strength:output.length ? state.strength : 0,art:urls,pages:output}),output.length > 0);
-    }
-    // Lightweight, non-interactive canvas; positioned with Roll20's native pan/zoom.
-    let overlay, context, frame, lastDraw = 0, currentStrength = 0;
-    const cache = new Map();
-    function texture(src) {
-      if (cache.has(src)) return cache.get(src);
-      if (cache.size >= 160) cache.delete(cache.keys().next().value);
-      const img = new Image();
-      img.referrerPolicy = 'no-referrer';
-      img.decoding = 'async';
-      img.src = src;
-      cache.set(src,img);
-      return img;
-    }
-    function draw(now) {
-      frame = null;
-      if (!spriteById.size || !currentStrength) { overlay?.remove(); overlay = null; return; }
-      frame = requestAnimationFrame(draw);
-      if (now - lastDraw < 32) return;
-      lastDraw = now;
-      const page = active(), engine = w.currentPlayer?.d20?.engine ?? w.d20?.engine;
-      const wrap = document.querySelector('#editor-wrapper .canvas-container');
-      if (!page || idOf(page) !== scene || !wrap || (!gm() && !unlit(page))) {
-        overlay?.remove(); overlay = null; return;
-      }
-      if (!overlay || overlay.parentElement !== wrap) {
-        overlay?.remove();
-        overlay = document.createElement('canvas');
-        overlay.id = 'r20zim-injury-overlay';
-        overlay.setAttribute('aria-hidden','true');
-        overlay.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;z-index:2;pointer-events:none';
-        context = overlay.getContext('2d'); wrap.append(overlay);
-      }
-      if (!context) return;
-      const width = wrap.clientWidth, height = wrap.clientHeight, ratio = Math.min(window.devicePixelRatio || 1,2);
-      if (!width || !height) return;
-      if (overlay.width !== Math.round(width * ratio)) overlay.width = Math.round(width * ratio);
-      if (overlay.height !== Math.round(height * ratio)) overlay.height = Math.round(height * ratio);
-      context.setTransform(ratio,0,0,ratio,0,0);
-      context.clearRect(0,0,width,height);
-      const surface = document.getElementById('babylonCanvas');
-      let matrix;
-      try {
-        if (surface) matrix = jumpgateProjection(surface,overlay,width,height);
-        else {
-          const zoom = Number(engine?.canvasZoom), x = Number(engine?.currentCanvasOffset?.[0]),
-            y = Number(engine?.currentCanvasOffset?.[1]);
-          if (zoom > 0 && Number.isFinite(x) && Number.isFinite(y)) matrix = [zoom,0,0,zoom,-x*zoom,-y*zoom];
-        }
-      } catch {}
-      if (!matrix) return;
-      const [a,b,c,d,e,f] = matrix;
-      for (const token of list(page.thegraphics)) {
-        const sprite = spriteById.get(idOf(token));
-        if (!sprite || !imageToken(token)) continue;
-        const graphic = token.view?.graphic;
-        if (graphic?.visible === false || graphic?.renderable === false) continue;
-        const val = (k,fallback) => {
-          const v = graphic?.get?.(k) ?? graphic?.[k] ?? token.get(k) ?? fallback;
-          return Number(v);
-        };
-        const tw = val('width') * Math.abs(val('scaleX',1));
-        const th = val('height') * Math.abs(val('scaleY',1));
-        const x = val('left'), y = val('top');
-        const px = a*x+c*y+e, py = b*x+d*y+f;
-        const angle = Number(graphic?.get?.('angle') ?? graphic?.angle ?? token.get('rotation') ?? 0);
-        if (![tw,th,px,py,angle].every(Number.isFinite) || !(tw > 0 && th > 0)) continue;
-        const radius = Math.hypot(tw,th) * Math.hypot(a,b,c,d) / 2;
-        if (px + radius < 0 || py + radius < 0 || px - radius > width || py - radius > height) continue;
-        const img = texture(sprite[0]);
-        if (!img.complete || !img.naturalWidth) continue;
-        context.save();
-        context.transform(a,b,c,d,e,f);
-        context.translate(x,y); context.rotate(angle * Math.PI / 180);
-        context.scale(truthy(token.get('flipX')) ? -1 : 1,truthy(token.get('flipY')) ? -1 : 1);
-        context.globalAlpha = currentStrength / 100 * sprite[1] / 16;
-        context.drawImage(img,-tw/2,-th/2,tw,th);
-        context.restore();
-      }
     }
     function mount(tables,ready) {
       const panel = document.querySelector('#settings-accordion, #mysettings');
@@ -1003,37 +806,21 @@ function startR20zimBeta() {
         const table = document.createElement('select'); table.id = 'r20zim-injury-table';
         const strength = document.createElement('input'); strength.id = 'r20zim-injury-strength';
         strength.type = 'range'; strength.min = '0'; strength.max = '100'; strength.step = '1';
-        const render = document.createElement('select'); render.id = 'r20zim-injury-render';
-        render.add(new Option('Поверх карты','browser'));
-        render.add(new Option('Передний слой · Below Darkness (эксперимент)','foreground'));
         const score = document.createElement('output'); score.setAttribute('for',strength.id);
         score.id = 'r20zim-injury-percent';
         const status = document.createElement('small'); status.id = 'r20zim-injury-status';
         status.style.gridColumn = '1 / -1';
         field('Маски ранений',bar); field('Таблица масок',table); field('Макс. непрозрачность',strength);
         box.append(score); score.style.gridColumn = '2';
-        field('Где рисовать',render); box.append(status);
+        box.append(status);
         bar.addEventListener('change',()=>{
           if (bar.value !== 'off' && bar.value !== state.bar) state.picks.clear();
-          state.bar = bar.value; state.configured = true; save(); run();
+          state.bar = bar.value; state.page = bar.value === 'off' ? '' : idOf(active()) || ''; nativeIssue = ''; save(); run();
         });
-        table.addEventListener('change',()=>{ state.table = table.value; state.configured = true; state.picks.clear(); save(); run(); });
-        render.addEventListener('change',()=>{
-          if (render.value === 'foreground' && !supportsForeground()) {
-            nativeIssue = 'Сначала открой передний слой в меню слоёв Roll20.';
-            render.value = state.foreground ? 'foreground' : 'browser'; run(); return;
-          }
-          if (render.value === 'foreground' && !window.confirm(
-            'Создавать служебные маски на картах? Игроки будут видеть их без R20zim. Сначала проверь режим на тестовой карте.')) {
-            render.value = state.foreground ? 'foreground' : 'browser'; return;
-          }
-          nativeIssue = ''; state.foreground = render.value === 'foreground';
-          state.configured = true; save(); run();
-        });
+        table.addEventListener('change',()=>{ state.table = table.value; state.picks.clear(); save(); run(); });
         strength.addEventListener('input',()=>{
-          state.strength=Number(strength.value); currentStrength=state.strength;
+          state.strength=Number(strength.value);
           score.textContent=state.strength+'%';
-          if (spriteById.size && !frame) frame=requestAnimationFrame(draw);
         });
         strength.addEventListener('change',()=>{ save(); run(); });
         const group = title?.closest('.form-group,.control-group');
@@ -1056,43 +843,24 @@ function startR20zimBeta() {
       }
       bar.value = state.bar;
       table.value = state.table;
-      box.querySelector('#r20zim-injury-render').value = state.foreground ? 'foreground' : 'browser';
       if (document.activeElement !== strength) strength.value = String(state.strength);
       box.querySelector('output').textContent = state.strength+'%';
       status.textContent = state.bar === 'off' ? '' :
         !poolFor(tables,state.table).length ? (ready ? 'В выбранной таблице нет картинок по HTTPS или таблица не найдена.' :
           'Открой «Колоды и таблицы», чтобы загрузить сохранённую таблицу.') :
-        state.foreground ? (!supportsForeground() ? 'Открой меню слоёв Roll20 или переключись на передний слой один раз, если он доступен.' :
-          nativeIssue || 'Для обновления масок держи отдельную вкладку мастера открытой.') :
-        nativeIssue || (!unlit(active()) ? 'На этой карте маски видит только ГМ: туман или свет.' : '');
+        nativeIssue || (state.page !== idOf(active()) ? 'Маски включены на другой карте. Выбери полосу на этой карте, чтобы перенести тест.' : 'Тест: слой токенов. Перед выходом выбери «Выкл.» для уборки масок.');
     }
-    let scene;
     function run() {
+      if (!gm()) { box?.remove(); return; }
       if (!load()) return;
-      const page = active(), id = idOf(page);
-      if (gm()) {
-        const {rows:tables,ready} = tablesForCampaign();
-        mount(tables,ready);
-        const pages = pagesLoaded();
-        cleanup(pages);
-        const pool = poolFor(tables,state.table);
-        const data = compute(pages,pool);
-        if (!state.foreground || state.bar === 'off' || supportsForeground())
-          runNative(pages,data,state.foreground && state.bar !== 'off');
-        spriteById = state.foreground ? new Map() : (data.get(id) ?? new Map());
-        currentStrength = state.strength;
-        publish(state.foreground ? new Map() : data,pages);
-      } else {
-        box?.remove();
-        consume();
-        spriteById = unlit(page) ? received?.pages.get(id) ?? new Map() : new Map();
-        currentStrength = received?.strength || 0;
-      }
-      if (scene !== id || !spriteById.size || !currentStrength) {
-        overlay?.remove(); overlay = null;
-      }
-      scene = id;
-      if (spriteById.size && currentStrength && !frame) frame = requestAnimationFrame(draw);
+      const {rows:tables,ready} = tablesForCampaign();
+      mount(tables,ready);
+      const pages = pagesLoaded();
+      const target = pages.filter(p=>idOf(p)===state.page);
+      const eligible = !!document.getElementById('babylonCanvas');
+      if (!eligible && state.bar !== 'off') nativeIssue = 'Для теста нужен Jumpgate.';
+      const data = compute(eligible ? target : [], poolFor(tables,state.table));
+      runNative(pages,data,eligible && state.bar !== 'off' && !!state.page);
     }
     setInterval(run,450);
     return {run};
@@ -1177,6 +945,7 @@ if (typeof document === 'undefined') {
   };
   setTimeout(wait,500);
 }
+
 
 
 
