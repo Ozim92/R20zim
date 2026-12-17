@@ -17,7 +17,7 @@ function setup(isGM=true) {
     getItem:k=>store.get(k) || null,setItem:(k,v)=>store.set(k,v)
   }}, setInterval:()=>0, requestAnimationFrame:()=>1};
   const api = vm.runInNewContext(script.replace('return {run};',
-    'return {run,life,depth,art,images,tablesForCampaign,unlit,load,compute,cleanup,publish,consume,received:()=>received};'),context);
+    'return {run,life,depth,art,images,tablesForCampaign,poolFor,unlit,load,compute,cleanup,publish,consume,received:()=>received};'),context);
   const p = (id,tokens,extra={})=>Object.assign(model(id,{dynamic_lighting_enabled:false,showdarkness:false,...extra}),{
     thegraphics:{models:tokens}
   });
@@ -101,4 +101,36 @@ test('finds Roll20 tables before betteR20 publishes its d20 alias',()=>{
   assert.equal(tables.ready,true);
   assert.equal(tables.rows[0],row);
   assert.equal(api.images(row)[0],one);
+});
+test('fresh campaigns use all 30 published masks, without any table; custom rows still resolve',()=>{
+  const {api}=setup();
+  const state=api.load();
+  assert.equal(state.bar,'off');
+  const masks=api.poolFor([],state.table);
+  assert.equal(masks.length,30);
+  assert.match(masks[0],/mask-01\.png$/);
+  assert.match(masks[29],/mask-30\.png$/);
+  assert.equal(api.poolFor([{id:'custom',tableitems:[{avatar:two}]}],'custom')[0],two);
+});
+test('Jumpgate mask follows the live camera through pan, zoom, and different canvas offsets',()=>{
+  const script=fs.readFileSync('R20zim.user.js','utf8');
+  const cameraLib=script.slice(script.indexOf('  function mapPlanePoint('),script.indexOf('  function rememberPoint('));
+  const renderer={getHardwareScalingLevel:()=>0.5,getRenderWidth:()=>1200,getRenderHeight:()=>800};
+  let pan=[15,25], zoom=2;
+  const scene={activeCamera:{},getEngine:()=>renderer,createPickingRay(x,y){
+    return {origin:{x:pan[0]+x/zoom,y:-pan[1]-y/zoom,z:10},direction:{x:0,y:0,z:-1}};
+  }};
+  const campaigns=()=>[{view:{model:{engine:{scene}}}}];
+  const project=vm.runInNewContext(cameraLib+'\njumpgateProjection',{campaigns});
+  const canvas={getBoundingClientRect:()=>({width:600,height:400,left:115,top:70})};
+  const overlay={getBoundingClientRect:()=>({width:800,height:500,left:100,top:50})};
+  const actual=()=>{
+    const [a,b,c,d,e,f]=project(canvas,overlay,800,500);
+    return [a*100+c*200+e,b*100+d*200+f,a*70,d*140].map(Math.round);
+  };
+  assert.deepEqual(actual(),[185,370,140,280]);
+  pan=[40,75];
+  assert.deepEqual(actual(),[135,270,140,280]);
+  zoom=1;
+  assert.deepEqual(actual(),[75,145,70,140]);
 });
