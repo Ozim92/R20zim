@@ -13,7 +13,7 @@
 
 1. **Только Firefox.** [Tampermonkey](https://addons.mozilla.org/firefox/addon/tampermonkey/).
 2. Установи [релиз betteR20 Сталкера](https://github.com/DeathStalker471/betterR20/releases/latest/download/betteR20-5etools.user.js) в Tampermonkey.
-3. [Установи R20zim](https://raw.githubusercontent.com/Ozim92/R20zim/main/R20zim.user.js) и
+3. [Установи R20zim](https://raw.githubusercontent.com/Ozim92/R20zim/main/R20zim.user.js)
 4. В идеале вычистить куки для roll20~
 5. Обнови вкладку Roll20.
 
