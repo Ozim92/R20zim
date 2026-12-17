@@ -1,18 +1,21 @@
 # Roll20 Handout JSON
 
-A standalone Tampermonkey userscript for GMs. It adds **JSON ↓** (export) and **JSON ↑** (restore) to each Roll20 Journal handout. It does not require betteR20 or a paid Mod API, and includes no 5etools data.
+Скрипт для мастера в Roll20. Добавляет к каждой записке (Handout) в журнале две кнопки: **JSON ↓** сохраняет записку в файл, **JSON ↑** восстанавливает её из файла. Для работы нужен Tampermonkey. Подписка Roll20, betteR20 и база 5etools не нужны.
 
-## Install and test
+## Установка
 
-1. Disable the old customized betteR20 script first to avoid duplicate buttons. The original betteR20 is optional.
-2. Create a new script in Tampermonkey and paste the contents of `roll20-handout-json.user.js`. Save, then reload the Roll20 editor as GM.
-3. Test on a disposable handout first: export it, edit the notes, restore the backup, then reopen the handout to verify.
+1. Если стоит наша старая сборка betteR20 с кнопками JSON, отключите её, чтобы кнопки не дублировались.
+2. Откройте [roll20-handout-json.user.js](./roll20-handout-json.user.js), скопируйте код и вставьте в новый скрипт в Tampermonkey. Сохраните его.
+3. Перезагрузите редактор Roll20, зайдите как мастер и откройте журнал.
 
-Exports include GM notes. **Keep backup files private** and import only files you trust. Import replaces the note fields included in the file after confirmation. The target handout keeps its name, ID and sharing settings. Restoring strips unsupported HTML and custom inline styling; it isn't a pixel-perfect backup. Automatic updates are disabled.
+## Как пользоваться
 
-The import accepts backups exported by the older custom build as well as this standalone version. The userscript uses the same Roll20 editor integration as the original handout tool; compatibility with the current live editor still needs the test above.
+Первый раз проверьте на черновой записке: нажмите **JSON ↓**, измените её текст, затем восстановите из сохранённого файла через **JSON ↑**. Откройте записку заново, чтобы проверить результат.
 
-## Credits
+**Бэкап включает закрытые заметки мастера. Не выкладывайте такие JSON-файлы в общий доступ.** Импортируйте только файлы, которым доверяете: после подтверждения скрипт заменяет поля заметок из файла. Название, ID и права доступа записки не меняются. Неподдерживаемая разметка и нестандартные стили могут потеряться.
 
-This workflow came from our local customization of [betteR20](https://github.com/TheGiddyLimit/betterR20). Credit to [TheGiddyLimit](https://github.com/TheGiddyLimit), [DeathStalker471](https://github.com/DeathStalker471/betterR20) and the betteR20 contributors for the original project and its Jumpgate work. This is an independent add-on, not an official Roll20 or betteR20 release.
+Поддерживаются JSON-бэкапы из нашей старой сборки. Автообновление отключено. Локальные проверки прошли; в живом редакторе Roll20 этот отдельный скрипт ещё не проверяли.
 
+## Авторы
+
+Кнопки импорта и экспорта выросли из нашей доработки [betteR20](https://github.com/TheGiddyLimit/betterR20). Спасибо [TheGiddyLimit](https://github.com/TheGiddyLimit), [DeathStalker471](https://github.com/DeathStalker471/betterR20) и всем контрибьюторам betteR20 за оригинальный проект и работу над Jumpgate. Это самостоятельный скрипт, не официальный релиз Roll20 или betteR20.
