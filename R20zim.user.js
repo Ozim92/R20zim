@@ -481,14 +481,15 @@
   }
 
   // Inspired by Aura/Tint HealthColor by DXWarlock; independent client implementation.
-  const tintTick = (() => {
-    const validBar = bar => /^[123]$/.test(bar);
+  const hpSettings = (() => {
+    const storage = (() => { try { return window.localStorage; } catch { return null; } })();
+    const validBar = bar => /^[1234]$/.test(bar);
     const tint = v => /^#[\da-f]{6}$/i.test(v || '') ? v.toLowerCase() : 'transparent';
+    const number = val => (typeof val === 'number' ||
+      (typeof val === 'string' && /^[-+]?\d+(?:[.,]\d+)?$/.test(val.trim())))
+      ? Number(String(val).trim().replace(',', '.')) : NaN;
     function colorFor(value, max) {
-      const numeric = val => (typeof val === 'number' ||
-        (typeof val === 'string' && /^[-+]?\d+(?:[.,]\d+)?$/.test(val.trim())))
-        ? Number(String(val).trim().replace(',', '.')) : NaN;
-      const hp = numeric(value), total = numeric(max);
+      const hp = number(value), total = number(max);
       if (!Number.isFinite(hp) || !Number.isFinite(total) || total <= 0) return null;
       if (hp <= 0) return '#9e9e9e';
       if (hp / total <= 0.25) return '#ff7777';
@@ -497,112 +498,162 @@
       return null;
     }
 
-    const tokenId = t => String(t?.id ?? t?.get?.('id') ?? '');
-    const eligible = (page, token) => {
-      const id = tokenId(token);
-      return !!id && page?.thegraphics?.get?.(id) === token && token.get?.('layer') === 'objects' &&
-        typeof token.save === 'function';
-    };
-    const selectedTokens = page => {
-      const selected = w.d20?.engine?.selected?.() || [];
-      return [...new Set(selected.map(t => t.model || t._model || t).filter(t => eligible(page,t)))];
-    };
-    let storageKey, records = new Map();
-    function campaignRecords() {
+    let key, raw, state;
+    function read() {
+      if (!gm() || !storage) return null;
       const id = w.campaign_id || w.d20?.Campaign?.id;
-      if (!id || !gm()) return null;
-      const key = 'r20zim-health-tint-v1:' + String(id);
-      if (key !== storageKey) {
-        let data;
-        try { data = JSON.parse(window.localStorage.getItem(key) || '[]'); }
-        catch { return null; }
-        records = new Map(Array.isArray(data) ? data.filter(row => Array.isArray(row) && row.length === 2 &&
-          typeof row[0] === 'string' && validBar(row[1]?.bar) && typeof row[1]?.page === 'string')
-          .map(([token, r]) => [token, {bar:r.bar, page:r.page, original:tint(r.original), applied:tint(r.applied)}]) : []);
-        storageKey = key;
-      }
-      return records;
+      if (!id) return null;
+      const k = 'r20zim-health-tint-v2:' + String(id);
+      try {
+        const value = storage.getItem(k);
+        if (k !== key || value !== raw || !state) {
+          const data = JSON.parse(value || '{}') || {};
+          state = {enabled: data.enabled === true, bar: validBar(data.bar) ? String(data.bar) : '1',
+            records: new Map((Array.isArray(data.records) ? data.records : []).filter(row =>
+              Array.isArray(row) && typeof row[0] === 'string' && row[1] && typeof row[1].page === 'string'
+            ).map(([id,r])=>[id,{page:r.page,original:tint(r.original),applied:tint(r.applied),manual:r.manual===true}]))};
+          // A token already tinted by the short-lived per-token preview is restored on its next loaded page.
+          if (value === null) {
+            const old = JSON.parse(storage.getItem('r20zim-health-tint-v1:' + String(id)) || '[]');
+            if (Array.isArray(old)) for (const row of old) {
+              if (typeof row?.[0] !== 'string' || typeof row?.[1]?.page !== 'string') continue;
+              const [token,r] = row;
+              state.records.set(token,{page:r.page,original:tint(r.original),applied:tint(r.applied),manual:false});
+            }
+            if (state.records.size) {
+              const initial = JSON.stringify({enabled:false,bar:'1',records:[...state.records]});
+              storage.setItem(k, initial);
+            }
+          }
+          key = k;
+          raw = storage.getItem(k);
+        }
+        return state;
+      } catch { return null; }
     }
     function persist() {
-      try { window.localStorage.setItem(storageKey, JSON.stringify([...records])); return true; }
-      catch { return false; }
+      try {
+        const value = JSON.stringify({enabled:state.enabled,bar:state.bar,records:[...state.records]});
+        storage.setItem(key,value);
+        raw = value;
+        return true;
+      } catch { return false; }
     }
-    function writeTint(token, color) {
+    function configure(enabled,bar) {
+      const s = read();
+      if (!s || !validBar(bar)) return false;
+      const before = {enabled:s.enabled,bar:s.bar};
+      s.enabled = enabled === true;
+      s.bar = String(bar);
+      if (persist()) return true;
+      Object.assign(s,before);
+      return false;
+    }
+    function setTint(token, color) {
       try { return token.save({tint_color:color}) !== false; }
       catch { return false; }
     }
-
-    function tick() {
-      const data = campaignRecords(), page = active();
-      if (!data?.size || !page?.thegraphics) return;
-      let changed = false;
-      for (const [id,r] of data) {
-        if (r.page !== String(page.id)) continue;
-        const token = page.thegraphics.get?.(id);
-        if (!eligible(page,token)) continue;
+    function applyPage(page,s,budget) {
+      const graphics = page?.thegraphics;
+      if (!Array.isArray(graphics?.models) || !page?.id) return;
+      for (const token of graphics.models) {
+        const id = String(token?.id ?? '');
+        if (!id || typeof token.get !== 'function' || typeof token.save !== 'function') continue;
         const current = tint(token.get('tint_color'));
-        // Do not override a tint somebody set manually while monitoring was on.
-        if (current !== r.applied) { data.delete(id); changed = true; continue; }
-        const next = colorFor(token.get('bar'+r.bar+'_value'),token.get('bar'+r.bar+'_max')) || r.original;
-        if (current === next) continue;
-        r.applied = next;
-        // Keep the original colour recoverable across reloads before making a shared edit.
-        if (!persist()) { r.applied = current; continue; }
-        if (!writeTint(token,next)) { r.applied = current; persist(); }
+        const r = s.records.get(id);
+        const objectLayer = token.get('layer') === 'objects';
+        const desired = s.enabled && objectLayer
+          ? colorFor(token.get('bar'+s.bar+'_value'),token.get('bar'+s.bar+'_max')) : null;
+        if (r && (r.manual || current !== r.applied)) {
+          if (!s.enabled) s.records.delete(id);
+          else if (!r.manual) { r.manual = true; r.page = String(page.id); }
+          else continue;
+          persist();
+          continue;
+        }
+        const next = desired || r?.original || current;
+        if (next === current) {
+          if (r && !desired) { s.records.delete(id); persist(); }
+          continue;
+        }
+        if (budget.remaining <= 0) continue;
+        const newRecord = {page:String(page.id),original:r?.original || current,applied:next,manual:false};
+        s.records.set(id,newRecord);
+        if (!persist()) {
+          if (r) s.records.set(id,r); else s.records.delete(id);
+          continue;
+        }
+        budget.remaining--;
+        if (!setTint(token,next)) {
+          if (r) s.records.set(id,r); else s.records.delete(id);
+          persist();
+        } else if (!desired) {
+          s.records.delete(id);
+          persist();
+        }
       }
-      if (changed) persist();
+    }
+    function tick() {
+      const s = read();
+      if (!s || (!s.enabled && !s.records.size)) return;
+      const otherPages = w.d20?.Campaign?.pages?.models;
+      const loaded = new Map();
+      for (const page of [...(Array.isArray(otherPages) ? otherPages : []),active()]) {
+        if (page?.id && Array.isArray(page.thegraphics?.models)) loaded.set(String(page.id),page);
+      }
+      const budget = {remaining:16};
+      loaded.forEach(page=>applyPage(page,s,budget));
     }
 
     function mount() {
-      const menu = [...document.querySelectorAll('.context-menu')].find(el => el.getClientRects().length);
-      if (!menu) return;
-      const tokenMenu = menu.querySelector('.r20-icon-character-sheet, .r20-icon-turn-order-add');
-      const page = active(), data = campaignRecords(), tokens = data && tokenMenu ? selectedTokens(page) : [];
-      let btn = menu.querySelector('.r20zim-hp-tint');
-      if (!tokens.length) { btn?.remove(); return; }
-      if (!btn) {
-        btn = action('', 'r20zim-hp-tint');
-        btn.style.cssText = 'display:block;margin:4px 8px';
-        btn.addEventListener('click', event => {
-          event.preventDefault(); event.stopPropagation();
-          const page = active(), data = campaignRecords(), tokens = data ? selectedTokens(page) : [];
-          if (!tokens.length) return;
-          menu.style.display = 'none';
-          if (tokens.every(t => data.has(tokenId(t)))) {
-            for (const token of tokens) {
-              const id = tokenId(token), r = data.get(id), current = tint(token.get('tint_color'));
-              if (current !== r.applied || current === r.original || writeTint(token,r.original)) data.delete(id);
-            }
-            persist();
-            return;
-          }
-          const choice = window.prompt('Какой бар содержит ХП? 1, 2 или 3. Игроки увидят оттенок, но не числа.', '1')?.trim();
-          if (!choice) return;
-          if (!validBar(choice)) { window.alert('Введите номер бара: 1, 2 или 3.'); return; }
-          let changed = false;
-          const added = [];
-          for (const token of tokens) {
-            const id = tokenId(token);
-            if (data.has(id)) continue;
-            const original = tint(token.get('tint_color'));
-            data.set(id,{bar:choice,page:String(page.id),original,applied:original});
-            added.push(id);
-            changed = true;
-          }
-          if (changed && !persist()) {
-            added.forEach(id => data.delete(id));
-            window.alert('Не удалось сохранить исходный цвет. Окраска не включена.');
-            return;
-          }
-          tick();
-        });
-        menu.append(btn);
+      const s = read();
+      const boxId = 'r20zim-hp-settings';
+      const existing = document.getElementById(boxId);
+      if (!s) { existing?.remove(); return; }
+      if (existing) {
+        existing.querySelector('select').value = s.enabled ? s.bar : 'off';
+        return;
       }
-      const label = tokens.every(t => data.has(tokenId(t))) ? 'ХП: убрать окраску' : 'ХП: включить окраску';
-      if (btn.textContent !== label) btn.textContent = label;
+      const panel = document.querySelector('#settings-accordion, #mysettings');
+      if (!panel) return;
+      const title = [...panel.querySelectorAll('label, h2, h3, h4, h5, div, span, p, legend')].find(el =>
+        !el.children.length && /^(?:цвета полосок токена|token bar colou?rs)\s*:?$/i.test(el.textContent.trim()));
+      const box = document.createElement('div');
+      box.id = boxId;
+      box.style.cssText = 'display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:8px 0';
+      const label = document.createElement('label');
+      label.htmlFor = 'r20zim-hp-bar';
+      label.textContent = 'Окраска ХП';
+      label.style.margin = '0';
+      const bar = document.createElement('select');
+      bar.id = 'r20zim-hp-bar';
+      bar.style.cssText = 'width:auto;margin:0';
+      for (const n of ['off','1','2','3','4']) {
+        const option = document.createElement('option');
+        option.value = n;
+        option.textContent = n === 'off' ? 'Выкл.' : 'Полоса ' + n;
+        bar.append(option);
+      }
+      bar.value = s.enabled ? s.bar : 'off';
+      bar.addEventListener('change', () => {
+        const settings = read();
+        if (!settings || !configure(bar.value !== 'off',bar.value === 'off' ? settings.bar : bar.value)) {
+          window.alert('Не удалось сохранить настройку окраски.');
+          mount();
+          return;
+        }
+        tick();
+      });
+      box.append(label,bar);
+      // Keep the control with the built-in token-bar settings when their heading is present.
+      const group = title?.closest('.form-group, .control-group');
+      if (group && panel.contains(group)) group.after(box);
+      else if (title) title.after(box);
+      else panel.prepend(box);
     }
-    setInterval(tick, 1000);
-    return {mount};
+    const run = () => { mount(); tick(); };
+    setInterval(run, 1100);
+    return {run};
   })();
 
   const pendingMaps = new WeakSet();
@@ -633,7 +684,6 @@
       queued = false;
       if (!gm()) return;
       mountToken();
-      tintTick.mount();
       document.querySelectorAll('.ui-dialog').forEach(mountTable);
     });
   }
@@ -645,5 +695,6 @@
         target.closest('.context-menu,.ui-dialog') || [...addedNodes,...removedNodes].some(node =>
           node.nodeType === 1 && (node.matches('.context-menu,.ui-dialog') || node.querySelector('.context-menu,.ui-dialog')))))) refresh();
   }).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['style','class']});
+  hpSettings.run();
   refresh();
 })();
