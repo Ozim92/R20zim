@@ -17,7 +17,7 @@ function setup(isGM=true) {
     getItem:k=>store.get(k) || null,setItem:(k,v)=>store.set(k,v)
   }}, setInterval:()=>0, requestAnimationFrame:()=>1};
   const api = vm.runInNewContext(script.replace('return {run};',
-    'return {run,life,depth,art,images,tablesForCampaign,poolFor,unlit,load,compute,cleanup,publish,consume,received:()=>received};'),context);
+    'return {run,life,depth,art,images,tablesForCampaign,poolFor,nativeAttrs,foregroundLink,runNative,unlit,load,compute,cleanup,publish,consume,received:()=>received};'),context);
   const p = (id,tokens,extra={})=>Object.assign(model(id,{dynamic_lighting_enabled:false,showdarkness:false,...extra}),{
     thegraphics:{models:tokens}
   });
@@ -133,4 +133,82 @@ test('Jumpgate mask follows the live camera through pan, zoom, and different can
   assert.deepEqual(actual(),[135,270,140,280]);
   zoom=1;
   assert.deepEqual(actual(),[75,145,70,140]);
+});
+
+test('native masks stage on GM layer, move below darkness, follow geometry and never touch decor',()=>{
+  const {api,w,p,token}=setup();
+  w.currentPlayer={id:'gm-id'};
+  const original=token('unit',{left:300,top:405,width:140,height:70,rotation:15,bar1_value:0});
+  const decor=token('roof',{name:'Roof',layer:'foreground'});
+  const page=p('p',[original,decor]);
+  const list=page.thegraphics.models;
+  decor.save=decor.destroy=()=>assert.fail('ordinary decor touched');
+  page.thegraphics.create=(data,opts)=>{
+    const m=model('generated',data);
+    m.destroy=(options)=>{list.splice(list.indexOf(m),1);options.success();};
+    const save=m.save;
+    m.save=(data,options)=>{save.call(m,data);options.success();};
+    list.push(m); opts.success(m); return m;
+  };
+  const state=api.load(); state.bar='1'; state.strength=42;
+  const tick=(enabled=true)=>api.runNative([page],api.compute([page],[one]),enabled);
+  tick();
+  const mask=list[2];
+  assert.equal(mask.get('layer'),'gmlayer');
+  assert.equal(mask.get('baseOpacity'),0);
+  assert.equal(mask.get('renderAsScenery'),true);
+  assert.equal(mask.get('renderAsDarkness'),false);
+  tick();
+  assert.equal(mask.get('layer'),'foreground');
+  assert.equal(mask.get('baseOpacity'),0.42);
+  assert.equal(mask.get('controlledby'),'');
+  assert.equal(mask.get('fadeOnOverlap'),false);
+  assert.equal(mask.get('lockMovement'),true);
+  original.save({left:600,width:210,rotation:30});
+  tick();
+  assert.equal(mask.get('left'),600);
+  assert.equal(mask.get('width'),210);
+  assert.equal(mask.get('rotation'),30);
+  original.save({layer:'gmlayer'});
+  tick();
+  assert.deepEqual(list,[original,decor]);
+  original.save({layer:'objects'});
+  tick(); tick();
+  assert.equal(list.length,3);
+  tick(false);
+  assert.deepEqual(list,[original,decor]);
+});
+test('native refuses promotion without scenery flag and ignores foreign masks',()=>{
+  const {api,w,p,token}=setup();
+  w.currentPlayer={id:'owner'};
+  const a=token('a',{left:44,top:55,width:70,height:70,bar1_value:0});
+  const marker=(id,owner,flag)=>token(id,{name:'R20zim · Маска ранений',layer:'gmlayer',
+    gmnotes:'R20ZIMFG1:'+owner+':a',baseOpacity:0,renderAsScenery:flag});
+  const mask=marker('mask','owner',false);
+  const foreign=marker('foreign','other',true);
+  foreign.save=foreign.destroy=()=>assert.fail('another GM’s mask touched');
+  const state=api.load(); state.bar='1';
+  const page=p('p',[a,mask]);
+  api.runNative([page],api.compute([page],[one]),true);
+  assert.equal(mask.get('layer'),'gmlayer');
+  assert.equal(mask.get('baseOpacity'),0);
+  api.runNative([p('p',[a,foreign])],new Map(),false);
+});
+test('native removes the old-map mask before staging at the destination',()=>{
+  const {api,w,p,token}=setup();
+  w.currentPlayer={id:'gm'};
+  const order=[];
+  const old=token('mask',{name:'R20zim · Маска ранений',layer:'foreground',
+    gmnotes:'R20ZIMFG1:gm:unit',renderAsScenery:true});
+  const from=p('from',[old]);
+  old.destroy=opts=>{order.push('remove');from.thegraphics.models.length=0;opts.success();};
+  const unit=token('unit',{left:70,top:70,width:70,height:70,bar1_value:0});
+  const to=p('to',[unit]);
+  to.thegraphics.create=(attrs,opts)=>{
+    order.push('stage'); assert.equal(attrs.page_id,'to');
+    assert.equal(attrs.layer,'gmlayer'); opts.success();
+  };
+  const state=api.load(); state.bar='1';
+  api.runNative([to,from],api.compute([to,from],[one]),true);
+  assert.deepEqual(order,['remove','stage']);
 });

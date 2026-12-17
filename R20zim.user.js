@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         R20zim
 // @namespace    https://github.com/Ozim92/R20zim
-// @version      1.2.0
+// @version      1.3.0
 // @description  Дополнения для Roll20: токены и иконки по URL, хомяк и JSON записок.
 // @homepageURL  https://github.com/Ozim92/R20zim
 // @supportURL   https://github.com/Ozim92/R20zim/issues
@@ -597,7 +597,7 @@ function startR20zimBeta() {
       const k = 'r20zim-injury-v1:' + id;
       if (key === k) return state;
       key = k; oldKey = 'r20zim-health-tint-v2:' + id;
-      state = {bar:'off',table:PRESET,strength:DEFAULT,configured:false,picks:new Map()};
+      state = {bar:'off',table:PRESET,strength:DEFAULT,configured:false,foreground:false,picks:new Map()};
       old = null; received = null; syncRead = null; serial++;
       written = ''; writtenId = null; writeAt = 0; creating = 0;
       if (!gm()) return state;
@@ -610,6 +610,7 @@ function startR20zimBeta() {
         if (s && typeof s === 'object') {
           state.bar = validBar(s.bar) ? s.bar : legacy.enabled && /^[1234]$/.test(legacy.bar) ? legacy.bar : 'off';
           state.configured = s.configured === true;
+          state.foreground = s.foreground === true;
           state.table = typeof s.table === 'string' && s.table ? s.table : PRESET;
           state.strength = Number.isInteger(s.strength) && s.strength >= 0 && s.strength <= 100 ? s.strength : DEFAULT;
           state.picks = new Map(Array.isArray(s.picks) ? s.picks.filter(
@@ -688,6 +689,140 @@ function startR20zimBeta() {
       const pages = new Map([...list(campaign()?.pages),active()].filter(
         p=>idOf(p) && Array.isArray(p.thegraphics?.models)).map(p=>[idOf(p),p]));
       return [...pages.values()];
+    }
+    const foregroundName = 'R20zim · Маска ранений';
+    const nativeId = v => /^[\w-]{1,128}$/.test(v);
+    const nativeWrites = new WeakMap(), nativeCreates = new Map();
+    let nativeIssue = '', nativeQueued = false, nativeAllowedCampaign = null;
+    const watchedGraphics = new WeakSet();
+    function watchNativeChanges(graphics) {
+      if (!graphics || typeof graphics.on !== 'function' || watchedGraphics.has(graphics)) return;
+      watchedGraphics.add(graphics);
+      graphics.on('remove change:layer', model=>{
+        if (!state?.foreground || !gm() || nativeQueued || foregroundLink(model)) return;
+        nativeQueued = true;
+        queueMicrotask(()=>{ nativeQueued = false; run(); });
+      });
+    }
+    function nativeOwner() {
+      const owner = idOf(w.currentPlayer);
+      return nativeId(owner) ? owner : '';
+    }
+    function supportsForeground() {
+      const id = campaignId();
+      if (!id || !document.getElementById('babylonCanvas') || !nativeOwner()) return false;
+      // The normal editor must expose this layer to the GM; a stored campaign
+      // visibility flag alone doesn't establish access to the paid layer.
+      if (nativeAllowedCampaign !== id) {
+        const controls = document.querySelectorAll(
+          'button[data-layer="foreground"], a[data-layer="foreground"], li[data-layer="foreground"], ' +
+          '[role="menuitem"][data-layer="foreground"], [data-layername="foreground"], .chooseforeground, .chooseforegroundlayer'
+        );
+        const usable = [...controls].some(el=>el.getClientRects().length &&
+          !el.closest(':disabled,[aria-disabled="true"],.disabled,.locked'));
+        if (w.currentEditingLayer === 'foreground' || usable) nativeAllowedCampaign = id;
+      }
+      return nativeAllowedCampaign === id;
+    }
+    function foregroundLink(model) {
+      if (value(model,'name') !== foregroundName || !['gmlayer','foreground'].includes(value(model,'layer'))) return null;
+      let note = value(model,'gmnotes');
+      if (typeof note !== 'string' || note.length > 600) return null;
+      try { note = decodeURIComponent(note); } catch { return null; }
+      const found = /^R20ZIMFG1:([\w-]{1,128}):([\w-]{1,128})$/.exec(note.trim().replace(/^<p>([^<]+)<\/p>$/i,'$1'));
+      return found ? {owner:found[1], token:found[2]} : null;
+    }
+    function nativeAttrs(token,sprite,strength) {
+      if (!sprite || !strength || !imageToken(token)) return null;
+      const getN = (k,fallback) => {
+        const v = value(token,k);
+        return v === '' || v == null ? fallback : Number(v);
+      };
+      const left = getN('left',NaN), top = getN('top',NaN), width = getN('width',NaN), height = getN('height',NaN),
+        scaleX = getN('scaleX',1), scaleY = getN('scaleY',1), rotation = getN('rotation',0);
+      if (![left,top,width,height,scaleX,scaleY,rotation].every(Number.isFinite) ||
+          !(width > 0 && height > 0 && scaleX && scaleY)) return null;
+      return {type:'image',left,top,width,height,scaleX,scaleY,rotation,
+        flipX:truthy(value(token,'flipX') ?? value(token,'fliph')),
+        flipY:truthy(value(token,'flipY') ?? value(token,'flipv')),
+        imgsrc:sprite[0],baseOpacity:Math.round(strength * sprite[1] * 100/16)/10000,
+        layer:'foreground',renderAsScenery:true,renderAsDarkness:false,
+        fadeOnOverlap:false,lockMovement:true,disableSnapping:true,disableTokenMenu:true,
+        controlledby:'',represents:'',showname:false,showplayers_name:false};
+    }
+    function runNative(pages,byPage,enable,strength=state?.strength ?? 0) {
+      const owner = nativeOwner();
+      if (!owner) return;
+      const now = Date.now();
+      let budget = 10;
+      for (const [key,until] of nativeCreates) if (until<=now) nativeCreates.delete(key);
+      function modify(m,method,attrs) {
+        if (budget <= 0 || (nativeWrites.get(m) || 0)>now || typeof m[method]!=='function') return;
+        budget--;
+        nativeWrites.set(m,now+10000);
+        const callbacks = {wait:true,success:()=>nativeWrites.delete(m),
+          error:()=>{nativeWrites.set(m,Date.now()+10000);nativeIssue='Roll20 не сохранил служебную маску.';}};
+        try {
+          const result = method === 'save' ? m.save(attrs,callbacks) : m.destroy(callbacks);
+          if (result === false) callbacks.error();
+        } catch { callbacks.error(); }
+      }
+      const deferred = [];
+      for (const page of pages) {
+        const graphics = page.thegraphics, sprites = enable ? byPage.get(idOf(page)) : null;
+        if (enable) watchNativeChanges(graphics);
+        const tokens = new Map(), masks = new Map(), occupied = new Set();
+        for (const m of list(graphics)) {
+          const link = foregroundLink(m);
+          if (!link) { if (imageToken(m)) tokens.set(idOf(m),m); continue; }
+          if (link.owner === owner) {
+            if (!masks.has(link.token)) masks.set(link.token,[]);
+            masks.get(link.token).push(m);
+          } else occupied.add(link.token);
+        }
+        const desired = new Map();
+        for (const [token,sprite] of sprites || []) {
+          if (occupied.has(token)) continue;
+          const attrs = nativeAttrs(tokens.get(token),sprite,strength);
+          if (attrs) desired.set(token,attrs);
+        }
+        for (const [token,models] of masks) {
+          const attrs = desired.get(token);
+          const mask = models[0];
+          for (const extra of attrs ? models.slice(1) : models) modify(extra,'destroy');
+          if (!attrs) continue;
+          desired.delete(token);
+          // Don't publish above the darkness if Roll20 didn't keep the staging flag.
+          if (!truthy(value(mask,'renderAsScenery')) || truthy(value(mask,'renderAsDarkness'))) {
+            nativeIssue = 'Roll20 не подтвердил «Below Darkness»; маска скрыта.';
+            if (value(mask,'layer') !== 'gmlayer' || Number(value(mask,'baseOpacity')) !== 0)
+              modify(mask,'save',{layer:'gmlayer',baseOpacity:0,renderAsScenery:true,renderAsDarkness:false});
+            continue;
+          }
+          const diff = Object.fromEntries(Object.entries(attrs).filter(([k,v])=>{
+            const current = value(mask,k);
+            if (typeof v==='number') return current == null || current === '' || Number(current) !== v;
+            if (typeof v==='boolean') return current == null ? v : truthy(current) !== v;
+            return String(current ?? '') !== v;
+          }));
+          if (Object.keys(diff).length) deferred.push(()=>modify(mask,'save',diff));
+        }
+        for (const [token,attrs] of desired) deferred.push(()=>{
+          const key = idOf(page)+':'+token;
+          if (budget<=0 || nativeCreates.has(key) || typeof graphics.create!=='function') return;
+          budget--;
+          nativeCreates.set(key,now+20000);
+          const options = {wait:true,success:()=>nativeCreates.delete(key),error:()=>{
+            nativeCreates.set(key,Date.now()+20000); nativeIssue='Roll20 не создал служебную маску.';
+          }};
+          try {
+            if (graphics.create({...attrs,page_id:idOf(page),name:foregroundName,
+              gmnotes:'R20ZIMFG1:'+owner+':'+token,baseOpacity:0,layer:'gmlayer'},options) === false)
+              options.error();
+          } catch { options.error(); }
+        });
+      }
+      deferred.forEach(apply=>apply());
     }
     function assignedPages() {
       let overrides = campaign()?.get?.('playerspecificpages');
@@ -852,17 +987,29 @@ function startR20zimBeta() {
         const table = document.createElement('select'); table.id = 'r20zim-injury-table';
         const strength = document.createElement('input'); strength.id = 'r20zim-injury-strength';
         strength.type = 'range'; strength.min = '0'; strength.max = '100'; strength.step = '1';
+        const render = document.createElement('select'); render.id = 'r20zim-injury-render';
+        render.add(new Option('Поверх карты','browser'));
+        render.add(new Option('Передний слой · Below Darkness (эксперимент)','foreground'));
         const score = document.createElement('output'); score.setAttribute('for',strength.id);
         score.id = 'r20zim-injury-percent';
         const status = document.createElement('small'); status.id = 'r20zim-injury-status';
         status.style.gridColumn = '1 / -1';
         field('Маски ранений',bar); field('Таблица масок',table); field('Макс. непрозрачность',strength);
-        box.append(score,status); score.style.gridColumn = '2';
+        box.append(score); score.style.gridColumn = '2';
+        field('Где рисовать',render); box.append(status);
         bar.addEventListener('change',()=>{
           if (bar.value !== 'off' && bar.value !== state.bar) state.picks.clear();
           state.bar = bar.value; state.configured = true; save(); run();
         });
         table.addEventListener('change',()=>{ state.table = table.value; state.configured = true; state.picks.clear(); save(); run(); });
+        render.addEventListener('change',()=>{
+          if (render.value === 'foreground' && !window.confirm(
+            'Создавать служебные маски на картах? Игроки будут видеть их без R20zim. Сначала проверь режим на тестовой карте.')) {
+            render.value = state.foreground ? 'foreground' : 'browser'; return;
+          }
+          nativeIssue = ''; state.foreground = render.value === 'foreground';
+          state.configured = true; save(); run();
+        });
         strength.addEventListener('input',()=>{
           state.strength=Number(strength.value); currentStrength=state.strength;
           score.textContent=state.strength+'%';
@@ -889,11 +1036,14 @@ function startR20zimBeta() {
       }
       bar.value = state.bar;
       table.value = state.table;
+      box.querySelector('#r20zim-injury-render').value = state.foreground ? 'foreground' : 'browser';
       if (document.activeElement !== strength) strength.value = String(state.strength);
       box.querySelector('output').textContent = state.strength+'%';
       status.textContent = state.bar === 'off' ? '' :
         !poolFor(tables,state.table).length ? (ready ? 'В выбранной таблице нет картинок по HTTPS или таблица не найдена.' :
           'Открой «Колоды и таблицы», чтобы загрузить сохранённую таблицу.') :
+        state.foreground ? (!supportsForeground() ? 'Открой меню слоёв Roll20 или переключись на передний слой один раз, если он доступен.' :
+          nativeIssue || 'Маски — служебные объекты Roll20. Видимость слоя задаёт Roll20.') :
         !unlit(active()) ? 'На этой карте маски видит только ГМ: туман или свет.' : '';
     }
     let scene;
@@ -907,9 +1057,11 @@ function startR20zimBeta() {
         cleanup(pages);
         const pool = poolFor(tables,state.table);
         const data = compute(pages,pool);
-        spriteById = data.get(id) ?? new Map();
+        if (!state.foreground || state.bar === 'off' || supportsForeground())
+          runNative(pages,data,state.foreground && state.bar !== 'off');
+        spriteById = state.foreground ? new Map() : (data.get(id) ?? new Map());
         currentStrength = state.strength;
-        publish(data,pages);
+        publish(state.foreground ? new Map() : data,pages);
       } else {
         box?.remove();
         consume();
@@ -997,3 +1149,4 @@ if (typeof document === 'undefined') {
   };
   setTimeout(wait,500);
 }
+
