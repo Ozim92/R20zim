@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         R20zim
 // @namespace    https://github.com/Ozim92/R20zim
-// @version      1.0.2
+// @version      1.1.0
 // @description  Дополнения для Roll20: токены и иконки по URL, хомяк и JSON записок.
 // @homepageURL  https://github.com/Ozim92/R20zim
 // @supportURL   https://github.com/Ozim92/R20zim/issues
@@ -480,6 +480,131 @@
     if (remove) remove.before(btn); else box.after(btn);
   }
 
+  // Inspired by Aura/Tint HealthColor by DXWarlock; independent client implementation.
+  const tintTick = (() => {
+    const validBar = bar => /^[123]$/.test(bar);
+    const tint = v => /^#[\da-f]{6}$/i.test(v || '') ? v.toLowerCase() : 'transparent';
+    function colorFor(value, max) {
+      const numeric = val => (typeof val === 'number' ||
+        (typeof val === 'string' && /^[-+]?\d+(?:[.,]\d+)?$/.test(val.trim())))
+        ? Number(String(val).trim().replace(',', '.')) : NaN;
+      const hp = numeric(value), total = numeric(max);
+      if (!Number.isFinite(hp) || !Number.isFinite(total) || total <= 0) return null;
+      if (hp <= 0) return '#9e9e9e';
+      if (hp / total <= 0.25) return '#ff7777';
+      if (hp / total <= 0.50) return '#ffb180';
+      if (hp / total < 0.75) return '#ffdf8a';
+      return null;
+    }
+
+    const tokenId = t => String(t?.id ?? t?.get?.('id') ?? '');
+    const eligible = (page, token) => {
+      const id = tokenId(token);
+      return !!id && page?.thegraphics?.get?.(id) === token && token.get?.('layer') === 'objects' &&
+        typeof token.save === 'function';
+    };
+    const selectedTokens = page => {
+      const selected = w.d20?.engine?.selected?.() || [];
+      return [...new Set(selected.map(t => t.model || t._model || t).filter(t => eligible(page,t)))];
+    };
+    let storageKey, records = new Map();
+    function campaignRecords() {
+      const id = w.campaign_id || w.d20?.Campaign?.id;
+      if (!id || !gm()) return null;
+      const key = 'r20zim-health-tint-v1:' + String(id);
+      if (key !== storageKey) {
+        let data;
+        try { data = JSON.parse(window.localStorage.getItem(key) || '[]'); }
+        catch { return null; }
+        records = new Map(Array.isArray(data) ? data.filter(row => Array.isArray(row) && row.length === 2 &&
+          typeof row[0] === 'string' && validBar(row[1]?.bar) && typeof row[1]?.page === 'string')
+          .map(([token, r]) => [token, {bar:r.bar, page:r.page, original:tint(r.original), applied:tint(r.applied)}]) : []);
+        storageKey = key;
+      }
+      return records;
+    }
+    function persist() {
+      try { window.localStorage.setItem(storageKey, JSON.stringify([...records])); return true; }
+      catch { return false; }
+    }
+    function writeTint(token, color) {
+      try { return token.save({tint_color:color}) !== false; }
+      catch { return false; }
+    }
+
+    function tick() {
+      const data = campaignRecords(), page = active();
+      if (!data?.size || !page?.thegraphics) return;
+      let changed = false;
+      for (const [id,r] of data) {
+        if (r.page !== String(page.id)) continue;
+        const token = page.thegraphics.get?.(id);
+        if (!eligible(page,token)) continue;
+        const current = tint(token.get('tint_color'));
+        // Do not override a tint somebody set manually while monitoring was on.
+        if (current !== r.applied) { data.delete(id); changed = true; continue; }
+        const next = colorFor(token.get('bar'+r.bar+'_value'),token.get('bar'+r.bar+'_max')) || r.original;
+        if (current === next) continue;
+        r.applied = next;
+        // Keep the original colour recoverable across reloads before making a shared edit.
+        if (!persist()) { r.applied = current; continue; }
+        if (!writeTint(token,next)) { r.applied = current; persist(); }
+      }
+      if (changed) persist();
+    }
+
+    function mount() {
+      const menu = [...document.querySelectorAll('.context-menu')].find(el => el.getClientRects().length);
+      if (!menu) return;
+      const tokenMenu = menu.querySelector('.r20-icon-character-sheet, .r20-icon-turn-order-add');
+      const page = active(), data = campaignRecords(), tokens = data && tokenMenu ? selectedTokens(page) : [];
+      let btn = menu.querySelector('.r20zim-hp-tint');
+      if (!tokens.length) { btn?.remove(); return; }
+      if (!btn) {
+        btn = action('', 'r20zim-hp-tint');
+        btn.style.cssText = 'display:block;margin:4px 8px';
+        btn.addEventListener('click', event => {
+          event.preventDefault(); event.stopPropagation();
+          const page = active(), data = campaignRecords(), tokens = data ? selectedTokens(page) : [];
+          if (!tokens.length) return;
+          menu.style.display = 'none';
+          if (tokens.every(t => data.has(tokenId(t)))) {
+            for (const token of tokens) {
+              const id = tokenId(token), r = data.get(id), current = tint(token.get('tint_color'));
+              if (current !== r.applied || current === r.original || writeTint(token,r.original)) data.delete(id);
+            }
+            persist();
+            return;
+          }
+          const choice = window.prompt('Какой бар содержит ХП? 1, 2 или 3. Игроки увидят оттенок, но не числа.', '1')?.trim();
+          if (!choice) return;
+          if (!validBar(choice)) { window.alert('Введите номер бара: 1, 2 или 3.'); return; }
+          let changed = false;
+          const added = [];
+          for (const token of tokens) {
+            const id = tokenId(token);
+            if (data.has(id)) continue;
+            const original = tint(token.get('tint_color'));
+            data.set(id,{bar:choice,page:String(page.id),original,applied:original});
+            added.push(id);
+            changed = true;
+          }
+          if (changed && !persist()) {
+            added.forEach(id => data.delete(id));
+            window.alert('Не удалось сохранить исходный цвет. Окраска не включена.');
+            return;
+          }
+          tick();
+        });
+        menu.append(btn);
+      }
+      const label = tokens.every(t => data.has(tokenId(t))) ? 'ХП: убрать окраску' : 'ХП: включить окраску';
+      if (btn.textContent !== label) btn.textContent = label;
+    }
+    setInterval(tick, 1000);
+    return {mount};
+  })();
+
   const pendingMaps = new WeakSet();
   document.addEventListener('click', e => {
     const btn = e.target.closest?.('.b20-mapimage-apply');
@@ -508,6 +633,7 @@
       queued = false;
       if (!gm()) return;
       mountToken();
+      tintTick.mount();
       document.querySelectorAll('.ui-dialog').forEach(mountTable);
     });
   }
