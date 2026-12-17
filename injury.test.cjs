@@ -239,3 +239,45 @@ test('returns keyboard focus from add-on settings only on a map click',()=>{
   document.activeElement.closest=()=>false;
   release({target:{closest:()=>true}}); assert.equal(blurs,1);
 });
+
+function textureAPI() {
+  const src=fs.readFileSync('R20zim.user.js','utf8');
+  const part=src.slice(src.indexOf('    // Prototype: use one existing token mesh.'),src.indexOf('    function mount(tables,ready)'));
+  return vm.runInNewContext(part+'\n({findTokenMaterial,restoreTexture,alphaComposite})',{
+    URL, imageToken:t=>t?.get('layer')==='objects',
+    value:(t,k)=>t?.get?.(k),idOf:m=>m.id
+  });
+}
+test('probe requires a single identified token mesh with its original texture',()=>{
+  const {findTokenMaterial}=textureAPI();
+  const scene={meshes:[]};
+  const token=model('unit',{layer:'objects',imgsrc:'https://files.d20.io/images/1/thumb.png'});
+  const tex={getClassName:()=> 'Texture',url:'https://files.d20.io/images/1/max.png'};
+  const mat={getClassName:()=> 'StandardMaterial',clone(){},diffuseTexture:tex};
+  const other={id:'other',getScene:()=>scene,material:mat};
+  const mesh={id:'unit',getScene:()=>scene,material:mat};
+  scene.meshes=[other,mesh];
+  assert.equal(findTokenMaterial(scene,token).mesh,mesh);
+  tex.uScale=.25;
+  assert.equal(findTokenMaterial(scene,token),null);
+  tex.uScale=1;
+  scene.meshes.push({...mesh});
+  assert.equal(findTokenMaterial(scene,token),null);
+  scene.meshes=[other];
+  assert.equal(findTokenMaterial(scene,token),null);
+});
+test('prototype restores only its own material and never disposes Roll20 art',()=>{
+  const {restoreTexture}=textureAPI();
+  let released=0;
+  const material={dispose(){assert.fail('original disposed');}};
+  const clone={dispose(_forceEffect,forceTextures){assert.equal(forceTextures,false);released++;}};
+  const result={dispose(){released++;}};
+  const mesh={material:clone};
+  restoreTexture({mesh,material,clone,result});
+  assert.equal(mesh.material,material);
+  assert.equal(released,2);
+  const replacement={};
+  mesh.material=replacement;
+  restoreTexture({mesh,material,clone,result});
+  assert.equal(mesh.material,replacement);
+});
