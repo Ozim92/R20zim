@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         R20zim
 // @namespace    https://github.com/Ozim92/R20zim
-// @version      1.0.0
+// @version      1.0.1
 // @description  Дополнения для Roll20: токены и иконки по URL, хомяк и JSON записок.
 // @homepageURL  https://github.com/Ozim92/R20zim
 // @supportURL   https://github.com/Ozim92/R20zim/issues
@@ -253,32 +253,88 @@
     }
   }
 
+  let indicatorSidebar, sidebarObserver;
+
+  function positionImageLoadingIndicator() {
+    const sidebar = indicatorSidebar?.getBoundingClientRect();
+    const viewportWidth = document.documentElement.clientWidth;
+    const offset = sidebar?.width > 0 && sidebar.left > 0 ? Math.max(0, viewportWidth - sidebar.left) : 0;
+    indicator.style.right = (offset + 12) + 'px';
+  }
+
+  // Prepare the original GIF before the first map or token image is requested.
+  function prepareImageLoadingIndicator() {
+    if (indicator) return;
+    const status = document.createElement('div');
+    status.id = 'r20zim-loading';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-hidden', 'true');
+    Object.assign(status.style, {
+      position: 'fixed', right: '12px', bottom: '12px', zIndex: '2147483647',
+      pointerEvents: 'none', opacity: '0', transition: 'opacity 250ms ease',
+    });
+
+    const fallback = document.createElement('span');
+    fallback.textContent = 'Загружается изображение…';
+    Object.assign(fallback.style, {
+      display: 'block', padding: '8px 12px', borderRadius: '6px', background: '#334155', color: '#fff',
+    });
+
+    const hamster = document.createElement('img');
+    hamster.alt = 'Загружается изображение…';
+    hamster.hidden = true;
+    hamster.loading = 'eager';
+    hamster.referrerPolicy = 'no-referrer';
+    hamster.style.width = 'min(180px, 38vw)';
+    hamster.style.height = 'auto';
+    hamster.addEventListener('load', () => {
+      hamster.hidden = false;
+      fallback.style.display = 'none';
+    }, {once: true});
+    hamster.src = 'https://imageup.ru/img199/5142859/praying-hamster-pulse.gif';
+    status.append(fallback, hamster);
+    document.body.append(status);
+    indicator = status;
+    window.addEventListener('resize', positionImageLoadingIndicator);
+    if (typeof ResizeObserver === 'function') sidebarObserver = new ResizeObserver(positionImageLoadingIndicator);
+    status.getBoundingClientRect();
+  }
+
   function beginLoading() {
-    if (!indicator) {
-      const style = document.createElement('style');
-      style.textContent = '@keyframes r20zim-bounce{50%{transform:translateY(-4px) scale(1.12)}}' +
-        '@media (prefers-reduced-motion:no-preference){.r20zim-hamster{animation:r20zim-bounce .8s ease-in-out infinite}}';
-      document.head.append(style);
-      indicator = document.createElement('div');
-      indicator.id = 'r20zim-loading';
-      indicator.setAttribute('role','status');
-      indicator.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:99999;pointer-events:none;color:#fff;background:#2c1d36;padding:8px 13px;border-radius:10px;font:14px sans-serif';
-      const hamster = document.createElement('span');
-      hamster.className = 'r20zim-hamster';
-      hamster.style.display = 'inline-block';
-      hamster.setAttribute('aria-hidden','true');
-      hamster.textContent = '🐹';
-      indicator.append(hamster, ' Загружается изображение…');
-      document.body.append(indicator);
+    prepareImageLoadingIndicator();
+    const sidebar = document.getElementById('rightsidebar');
+    if (sidebar !== indicatorSidebar) {
+      sidebarObserver?.disconnect();
+      indicatorSidebar = sidebar;
+      if (sidebar) sidebarObserver?.observe(sidebar);
     }
-    ++loads;
-    indicator.hidden = false;
+    positionImageLoadingIndicator();
+    loads++;
+    indicator.removeAttribute('aria-hidden');
+    indicator.style.opacity = '1';
     let finished = false;
     return () => {
       if (finished) return;
       finished = true;
-      indicator.hidden = --loads === 0;
+      if (--loads === 0) {
+        indicator.style.opacity = '0';
+        indicator.setAttribute('aria-hidden', 'true');
+      }
     };
+  }
+
+  if (gm()) {
+    prepareImageLoadingIndicator();
+  } else {
+    let attempts = 0;
+    const prepareForGm = setInterval(() => {
+      if (gm()) {
+        clearInterval(prepareForGm);
+        prepareImageLoadingIndicator();
+      } else if (++attempts >= 120) {
+        clearInterval(prepareForGm);
+      }
+    }, 250);
   }
 
   function loadImage(url) {
