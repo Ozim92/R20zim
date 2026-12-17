@@ -13,18 +13,19 @@ function setup(isGM=true) {
   const c = Object.assign(model('campaign',{playerpageid:'p'}),{handouts:models, pages:{models:[]}});
   const w = {d20:{Campaign:c}};
   let page;
-  const context = {w, campaigns:()=>[w.Campaign,w.currentPlayer?.d20?.Campaign,w.d20?.Campaign].filter(Boolean), gm:()=>isGM, active:()=>page, document:doc, URL, window:{localStorage:{
+  const microtasks = [];
+  const context = {queueMicrotask:fn=>microtasks.push(fn),w, campaigns:()=>[w.Campaign,w.currentPlayer?.d20?.Campaign,w.d20?.Campaign].filter(Boolean), gm:()=>isGM, active:()=>page, document:doc, URL, window:{localStorage:{
     getItem:k=>store.get(k) || null,setItem:(k,v)=>store.set(k,v)
   }}, setInterval:()=>0, requestAnimationFrame:()=>1};
   const api = vm.runInNewContext(script.replace('return {run};',
-    'return {run,life,depth,art,images,tablesForCampaign,poolFor,nativeAttrs,foregroundLink,runNative,unlit,load,compute,cleanup,publish,consume,received:()=>received};'),context);
+    'return {run,life,depth,art,images,tablesForCampaign,poolFor,nativeAttrs,foregroundLink,runNative,watchNativeChanges,unlit,load,compute,cleanup,publish,consume,received:()=>received};'),context);
   const p = (id,tokens,extra={})=>Object.assign(model(id,{dynamic_lighting_enabled:false,showdarkness:false,...extra}),{
     thegraphics:{models:tokens}
   });
   function token(id,extra={}) {
     return model(id,{type:'image',layer:'objects',bar1_value:10,bar1_max:10,tint_color:'transparent',...extra});
   }
-  return {api,store,c,models,p,token,w,active:v=>{page=v;}};
+  return {api,store,c,models,p,token,w,microtasks,active:v=>{page=v;}};
 }
 const one='https://img.example/1.png', two='https://img.example/2.png';
 test('opacity endpoints, dead at full configured strength and invalid HP ignored',()=>{
@@ -211,4 +212,30 @@ test('native removes the old-map mask before staging at the destination',()=>{
   const state=api.load(); state.bar='1';
   api.runNative([to,from],api.compute([to,from],[one]),true);
   assert.deepEqual(order,['remove','stage']);
+});
+
+test('remote token moves, resize and HP changes reconcile without waiting for a timer',()=>{
+  const {api,token,microtasks}=setup();
+  const state=api.load(); state.foreground=true;
+  let handler;
+  api.watchNativeChanges({on(events,fn) {
+    for (const name of ['change:left','change:top','change:width','change:bar1_value','remove']) assert.ok(events.includes(name));
+    handler=fn;
+  }});
+  const unit=token('unit');
+  handler(unit); handler(unit);
+  assert.equal(microtasks.length,1);
+  state.foreground=false; handler(unit);
+  assert.equal(microtasks.length,1);
+});
+test('returns keyboard focus from add-on settings only on a map click',()=>{
+  const source=fs.readFileSync('R20zim.user.js','utf8');
+  const snippet=source.slice(source.indexOf('  function releaseSettingsFocusOnMap'),source.indexOf("  window.addEventListener('pointerdown',releaseSettingsFocusOnMap"));
+  let blurs=0;
+  const document={activeElement:{closest:()=>true,blur:()=>blurs++}};
+  const release=vm.runInNewContext(snippet+'\nreleaseSettingsFocusOnMap',{document});
+  release({target:{closest:()=>false}}); assert.equal(blurs,0);
+  release({target:{closest:()=>true}}); assert.equal(blurs,1);
+  document.activeElement.closest=()=>false;
+  release({target:{closest:()=>true}}); assert.equal(blurs,1);
 });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         R20zim
 // @namespace    https://github.com/Ozim92/R20zim
-// @version      1.3.0
+// @version      1.3.1
 // @description  Дополнения для Roll20: токены и иконки по URL, хомяк и JSON записок.
 // @homepageURL  https://github.com/Ozim92/R20zim
 // @supportURL   https://github.com/Ozim92/R20zim/issues
@@ -695,13 +695,19 @@ function startR20zimBeta() {
     const nativeWrites = new WeakMap(), nativeCreates = new Map();
     let nativeIssue = '', nativeQueued = false, nativeAllowedCampaign = null;
     const watchedGraphics = new WeakSet();
+    const motionFields = ['left','top','width','height','scaleX','scaleY','rotation','flipX','flipY',
+      'fliph','flipv','layer', ...['1','2','3','4'].flatMap(n=>['bar'+n+'_value','bar'+n+'_max'])];
+    function queueNative() {
+      if (!gm() || nativeQueued) return;
+      nativeQueued = true;
+      queueMicrotask(()=>{ nativeQueued = false; run(); });
+    }
     function watchNativeChanges(graphics) {
       if (!graphics || typeof graphics.on !== 'function' || watchedGraphics.has(graphics)) return;
       watchedGraphics.add(graphics);
-      graphics.on('remove change:layer', model=>{
-        if (!state?.foreground || !gm() || nativeQueued || foregroundLink(model)) return;
-        nativeQueued = true;
-        queueMicrotask(()=>{ nativeQueued = false; run(); });
+      graphics.on('add remove '+motionFields.map(k=>'change:'+k).join(' '),model=>{
+        if (!state?.foreground || foregroundLink(model)) return;
+        queueNative();
       });
     }
     function nativeOwner() {
@@ -716,10 +722,12 @@ function startR20zimBeta() {
       if (nativeAllowedCampaign !== id) {
         const controls = document.querySelectorAll(
           'button[data-layer="foreground"], a[data-layer="foreground"], li[data-layer="foreground"], ' +
-          '[role="menuitem"][data-layer="foreground"], [data-layername="foreground"], .chooseforeground, .chooseforegroundlayer'
+          '[role="menuitem"][data-layer="foreground"], [data-layername="foreground"], [data-layer-name="foreground"], ' +
+          '.chooseforeground, .chooseforegroundlayer, .choose-foreground, [data-action="foreground"], ' +
+          '[role="menuitem"][aria-label="Foreground"], [role="menuitem"][aria-label="Передний слой"]'
         );
         const usable = [...controls].some(el=>el.getClientRects().length &&
-          !el.closest(':disabled,[aria-disabled="true"],.disabled,.locked'));
+          !el.closest(':disabled,[aria-disabled="true"],.disabled,.locked,[data-disabled="true"]'));
         if (w.currentEditingLayer === 'foreground' || usable) nativeAllowedCampaign = id;
       }
       return nativeAllowedCampaign === id;
@@ -812,7 +820,7 @@ function startR20zimBeta() {
           if (budget<=0 || nativeCreates.has(key) || typeof graphics.create!=='function') return;
           budget--;
           nativeCreates.set(key,now+20000);
-          const options = {wait:true,success:()=>nativeCreates.delete(key),error:()=>{
+          const options = {wait:true,success:()=>{nativeCreates.delete(key);queueNative();},error:()=>{
             nativeCreates.set(key,Date.now()+20000); nativeIssue='Roll20 не создал служебную маску.';
           }};
           try {
@@ -1003,6 +1011,10 @@ function startR20zimBeta() {
         });
         table.addEventListener('change',()=>{ state.table = table.value; state.configured = true; state.picks.clear(); save(); run(); });
         render.addEventListener('change',()=>{
+          if (render.value === 'foreground' && !supportsForeground()) {
+            nativeIssue = 'Сначала открой передний слой в меню слоёв Roll20.';
+            render.value = state.foreground ? 'foreground' : 'browser'; run(); return;
+          }
           if (render.value === 'foreground' && !window.confirm(
             'Создавать служебные маски на картах? Игроки будут видеть их без R20zim. Сначала проверь режим на тестовой карте.')) {
             render.value = state.foreground ? 'foreground' : 'browser'; return;
@@ -1043,8 +1055,8 @@ function startR20zimBeta() {
         !poolFor(tables,state.table).length ? (ready ? 'В выбранной таблице нет картинок по HTTPS или таблица не найдена.' :
           'Открой «Колоды и таблицы», чтобы загрузить сохранённую таблицу.') :
         state.foreground ? (!supportsForeground() ? 'Открой меню слоёв Roll20 или переключись на передний слой один раз, если он доступен.' :
-          nativeIssue || 'Маски — служебные объекты Roll20. Видимость слоя задаёт Roll20.') :
-        !unlit(active()) ? 'На этой карте маски видит только ГМ: туман или свет.' : '';
+          nativeIssue || 'Для обновления масок держи отдельную вкладку мастера открытой.') :
+        nativeIssue || (!unlit(active()) ? 'На этой карте маски видит только ГМ: туман или свет.' : '');
     }
     let scene;
     function run() {
@@ -1109,6 +1121,14 @@ function startR20zimBeta() {
       document.querySelectorAll('.ui-dialog').forEach(mountTable);
     });
   }
+  function releaseSettingsFocusOnMap(event) {
+    const focused = document.activeElement;
+    if (!focused?.closest?.('#r20zim-hp-settings') ||
+        !event.target.closest?.('#babylonCanvas, #editor-wrapper .canvas-container canvas')) return;
+    // Give the editor its normal shortcuts back without touching keyboard/clipboard events.
+    focused.blur();
+  }
+  window.addEventListener('pointerdown',releaseSettingsFocusOnMap,true);
   window.addEventListener('pointerdown',rememberPoint,true);
   window.addEventListener('contextmenu',e => { rememberPoint(e); refresh(); },true);
   new MutationObserver(records => {
@@ -1149,4 +1169,5 @@ if (typeof document === 'undefined') {
   };
   setTimeout(wait,500);
 }
+
 
