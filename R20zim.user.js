@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         R20zim Texture Preview
 // @namespace    https://github.com/Ozim92/R20zim
-// @version      1.4.0-beta.1
+// @version      1.4.0-beta.2
 // @description  Дополнения для Roll20: токены и иконки по URL, хомяк и JSON записок.
 // @homepageURL  https://github.com/Ozim92/R20zim
 // @supportURL   https://github.com/Ozim92/R20zim/issues
@@ -22,8 +22,7 @@ function startR20zimBeta() {
   'use strict';
   const MAX_FILE_BYTES = 2 * 1024 * 1024;
   const MAX_NOTE_LENGTH = 900_000;
-  const ROWS = 'li.handout, .journalitem.handout';
-  const ROOTS = '#journal, #journalcontainer';
+  const EDITOR = '.handouteditor';
   const BAR = 'ozim-handout-json';
   const TAGS = new Set('p div span br b strong i em u s strike sup sub h1 h2 h3 h4 h5 h6 ul ol li blockquote pre code hr a img table caption thead tbody tfoot tr td th'.split(' '));
   const DROP = new Set('script style iframe object embed form input button textarea template svg math link meta base'.split(' '));
@@ -99,9 +98,11 @@ function startR20zimBeta() {
   const page = typeof unsafeWindow === 'undefined' ? window : unsafeWindow;
   const isGm = () => page.is_gm === true;
   const getHandouts = () => isGm() ? (page.Campaign?.handouts ?? page.currentPlayer?.d20?.Campaign?.handouts ?? page.d20?.Campaign?.handouts) : null;
-  function lookup(row) {
-    const id = row.getAttribute('data-itemid') || row.getAttribute('data-handoutid') || row.querySelector('[data-handoutid]')?.getAttribute('data-handoutid');
-    return id ? getHandouts()?.get(id) : null;
+  function lookup(editor) {
+    if (!editor.isConnected) return null;
+    const id = editor.closest('[data-handoutid]')?.getAttribute('data-handoutid');
+    const handout = id ? getHandouts()?.get(id) : null;
+    return handout?.get('name') === 'R20zim • Маски ранений (служебная запись)' ? null : handout;
   }
 
   function readBlob(handout, field) {
@@ -136,15 +137,21 @@ function startR20zimBeta() {
     setTimeout(() => URL.revokeObjectURL(url), 3000);
   }
 
-  async function restore(row, handout, file) {
+  async function restore(editor, handout, file) {
     if (file.size > MAX_FILE_BYTES) throw new Error('JSON больше 2 МиБ.');
     const {title, fields} = getEntry(JSON.parse(await file.text()));
     for (const key of Object.keys(fields)) fields[key] = cleanHtml(fields[key], document);
     const name = handout.get('name') || 'Без названия';
     const desc = title ? ' из файла «' + title + '»' : ' из файла';
-    if (!window.confirm('Заменить содержимое записки «' + name + '»' + desc + '? Восстановление перезапишет поля из файла, включая заметки мастера, если они в нём есть.')) return;
-    if (!isGm() || lookup(row) !== handout) throw new Error('Записка больше не доступна в этом журнале.');
+    if (lookup(editor) !== handout) throw new Error('Редактор этой записки уже закрыт.');
+    if (!window.confirm('Заменить содержимое записки «' + name + '»' + desc + '? Восстановление перезапишет поля из файла, включая заметки мастера, если они в нём есть. Несохранённые правки в редакторе будут потеряны.')) return;
+    if (lookup(editor) !== handout) throw new Error('Записка больше не открыта в редакторе.');
     if (typeof handout.updateBlobs !== 'function' || typeof handout.save !== 'function') throw new Error('Этот редактор Roll20 не поддерживается.');
+    // Close the editor first so a later Save can't overwrite the import with stale fields.
+    const close = editor.closest('.ui-dialog')?.querySelector('.ui-dialog-titlebar-close');
+    if (!close) throw new Error('Не удалось закрыть редактор. Содержимое не изменилось.');
+    close.click();
+    if (editor.getClientRects().length) throw new Error('Не удалось закрыть редактор. Содержимое не изменилось.');
     const stamps = Object.fromEntries(Object.keys(fields).map(key => [key, Date.now()]));
     handout.updateBlobs(fields);
     if (handout.save(stamps) === false) throw new Error('Roll20 не принял изменение.');
@@ -169,57 +176,58 @@ function startR20zimBeta() {
     return button;
   }
 
-  function openImport(row, handout) {
+  function openImport(editor, handout) {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.json,application/json';
     input.addEventListener('change', () => {
       const file = input.files?.[0];
-      if (file) restore(row, handout, file).catch(showError);
+      if (file) restore(editor, handout, file).catch(showError);
     }, {once: true});
     input.click();
   }
 
   function render() {
-    if (!getHandouts()) return;
-    const roots = document.querySelectorAll(ROOTS);
-    for (const root of roots) for (const row of root.querySelectorAll(ROWS)) {
-      if (row.querySelector('.' + BAR) || !lookup(row)) continue;
-      const bar = document.createElement('span');
+    if (!getHandouts()) {
+      document.querySelectorAll('.' + BAR).forEach(el => el.remove());
+      return;
+    }
+    for (const editor of document.querySelectorAll(EDITOR)) {
+      const existing = editor.querySelector('.' + BAR);
+      if (editor.querySelector('.handout-json-export, .handout-json-import') || !lookup(editor)) {
+        existing?.remove();
+        continue;
+      }
+      if (existing) continue;
+      const tags = editor.querySelector('input.tags');
+      if (!tags?.parentElement) continue;
+      const bar = document.createElement('div');
       bar.className = BAR;
-      bar.style.cssText = 'display:inline-flex;gap:4px;margin-left:6px;vertical-align:middle';
+      bar.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin:12px 0';
       bar.append(
-        makeButton('JSON ↓', 'Экспорт записки, включая заметки мастера', () => {
-          const handout = lookup(row);
+        makeButton('Export JSON', 'Экспорт сохранённой записки, включая заметки мастера', () => {
+          const handout = lookup(editor);
           if (handout) saveJson(handout).catch(showError);
         }),
-        makeButton('JSON ↑', 'Восстановить содержимое записки из JSON', () => {
-          const handout = lookup(row);
-          if (handout) openImport(row, handout);
+        makeButton('Overwrite JSON', 'Восстановить поля заметок из JSON', () => {
+          const handout = lookup(editor);
+          if (handout) openImport(editor, handout);
         })
       );
-      (row.querySelector('.namecontainer') || row).append(bar);
+      tags.after(bar);
     }
   }
 
-  let activeRoots = [];
   let pending = false;
-  const observe = new MutationObserver(() => {
-    if (pending) return;
+  new MutationObserver(records => {
+    if (pending || !records.some(({target, addedNodes}) =>
+      target.nodeType === 1 && (target.closest(EDITOR) ||
+        [...addedNodes].some(node => node.nodeType === 1 && (node.matches(EDITOR) || node.querySelector(EDITOR)))))) return;
     pending = true;
-    setTimeout(() => { pending = false; render(); }, 120);
-  });
-  function refresh() {
-    const next = getHandouts() ? [...document.querySelectorAll(ROOTS)] : [];
-    if (!isGm() && activeRoots.length) document.querySelectorAll('.' + BAR).forEach(el => el.remove());
-    if (next.length === activeRoots.length && next.every((root, i) => activeRoots[i] === root)) return;
-    observe.disconnect();
-    activeRoots = next;
-    for (const root of next) observe.observe(root, {childList: true, subtree: true});
-    render();
-  }
-  refresh();
-  setInterval(refresh, 1500);
+    setTimeout(() => { pending = false; render(); }, 80);
+  }).observe(document.body, {childList:true, subtree:true});
+  render();
+  setInterval(render, 1500);
 })();
 
 
@@ -977,168 +985,6 @@ function startR20zimBeta() {
         context.restore();
       }
     }
-    // Prototype: use one existing token mesh. No model writes or extra graphics.
-    let textureTest = false, textureInfo = '', textureTicket = null;
-    let textureCooldown = 0, textureFailed = '';
-    let textureProbeCount = 0;
-    const meshKind = m => m?.getClassName?.();
-    function imageIdentity(src) {
-      try {
-        const u = new URL(src);
-        if (u.protocol !== 'https:' || u.username || u.password) return '';
-        if (/\.(d20\.io|roll20\.net)$/.test(u.hostname))
-          return u.origin+u.pathname.replace(/\/(thumb|med|original|max)\.(png|jpe?g|gif|webp)$/i,'/art.$2');
-        return u.origin+u.pathname+u.search;
-      } catch { return ''; }
-    }
-    function sameImage(src, art) {
-      const a=imageIdentity(src), b=imageIdentity(art);
-      return !!a && a===b;
-    }
-    function standardChannel(material) {
-      const kind = meshKind(material);
-      if (kind === 'StandardMaterial') return 'diffuseTexture';
-      if (kind === 'PBRMaterial') return 'albedoTexture';
-      return '';
-    }
-    function findTokenMaterial(scene,token) {
-      textureProbeCount=0;
-      if (!scene || !imageToken(token)) return null;
-      const id = idOf(token), graphic = token.view?.graphic, src = value(token,'imgsrc');
-      if (!id || !imageIdentity(src)) return null;
-      const direct = [graphic,graphic?.mesh,graphic?._mesh,graphic?.babylonMesh,graphic?.sprite?.mesh,
-        token.view?.mesh,token.view?._mesh,scene.getMeshById?.(id),scene.getMeshByName?.(id),
-        scene.getTransformNodeById?.(id)].filter(Boolean);
-      for (const mesh of scene.meshes || []) {
-        const meta=mesh?.metadata;
-        const knownId = candidate=>candidate===id || (id.length>=16 && typeof candidate==='string' && candidate.includes(id));
-        if (knownId(mesh?.id) || knownId(mesh?.name) || meta?.tokenId===id || meta?.graphicId===id ||
-            meta?.model===token || mesh?.model===token || mesh?._model===token) direct.push(mesh);
-      }
-      const candidates = new Set();
-      for (const root of direct) {
-        candidates.add(root);
-        if (typeof root.getChildMeshes==='function') for (const child of root.getChildMeshes(false)) candidates.add(child);
-      }
-      textureProbeCount=candidates.size;
-      const matches=[];
-      for (const mesh of candidates) {
-        if (mesh?.getScene?.()!==scene || mesh.isDisposed?.()) continue;
-        const material=mesh.material, channel=standardChannel(material), texture=material?.[channel];
-        const original=texture?.url || texture?.name;
-        // Keep atlases and UV-transformed textures untouched.
-        if (!channel || typeof material.clone!=='function' || meshKind(texture)!=='Texture' ||
-            !sameImage(original,src) || (texture.uScale ?? 1)!==1 || (texture.vScale ?? 1)!==1 ||
-            [texture.uOffset,texture.vOffset,texture.uAng,texture.vAng,texture.wAng].some(v=>!!v) ||
-            texture.isRenderTarget) continue;
-        matches.push({mesh,material,channel,texture,original});
-      }
-      return matches.length === 1 ? matches[0] : null;
-    }
-    function restoreTexture(ticket) {
-      if (!ticket) return;
-      if (ticket.clone && ticket.mesh.material===ticket.clone && !ticket.mesh.isDisposed?.())
-        ticket.mesh.material=ticket.material;
-      try { ticket.clone?.dispose(false,false); } catch {}
-      try { ticket.result?.dispose(); } catch {}
-      if (ticket.url) URL.revokeObjectURL(ticket.url);
-    }
-    function cancelTexture() {
-      const ticket=textureTicket;
-      textureTicket=null;
-      restoreTexture(ticket);
-    }
-    function alphaComposite(anchor,mask,strength) {
-      const canvas=document.createElement('canvas');
-      const scale=Math.min(1,1024/Math.max(anchor.naturalWidth,anchor.naturalHeight));
-      canvas.width=Math.max(1,Math.round(anchor.naturalWidth*scale));
-      canvas.height=Math.max(1,Math.round(anchor.naturalHeight*scale));
-      const ctx=canvas.getContext('2d');
-      ctx.drawImage(anchor,0,0,canvas.width,canvas.height);
-      ctx.globalCompositeOperation='source-atop';
-      ctx.globalAlpha=strength;
-      ctx.drawImage(mask,0,0,canvas.width,canvas.height);
-      return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('canvas')),'image/png'));
-    }
-    function loadTextureImage(url) {
-      return new Promise((resolve,reject)=>{
-        const img=new Image();
-        const timeout=setTimeout(()=>reject(new Error('image timeout')),8000);
-        img.crossOrigin='anonymous';
-        img.onload=()=>{clearTimeout(timeout);resolve(img);};
-        img.onerror=()=>{clearTimeout(timeout);reject(new Error('image/CORS'));};
-        img.src=url;
-      });
-    }
-    async function createComposite(ticket,src,strength) {
-      const {mesh,material,texture,channel,original,scene}=ticket;
-      const isCurrent=()=>textureTicket===ticket && textureTest && gm() && !mesh.isDisposed?.() && mesh.material===material;
-      let newTex;
-      try {
-        const [anchor,mask]=await Promise.all([loadTextureImage(original),loadTextureImage(src)]);
-        if (!isCurrent()) return;
-        const blob=await alphaComposite(anchor,mask,strength);
-        if (!isCurrent()) return;
-        const url=URL.createObjectURL(blob);
-        ticket.url=url;
-        await new Promise((resolve,reject)=>{
-          const timeout=setTimeout(()=>reject(new Error('texture timeout')),8000);
-          const ok=()=>{clearTimeout(timeout);resolve();};
-          const bad=()=>{clearTimeout(timeout);reject(new Error('texture'));};
-          // Babylon's own Texture class, using the same orientation and filtering as the token.
-          try { newTex=new texture.constructor(url,scene,false,texture.invertY,texture.samplingMode,ok,bad); }
-          catch { bad(); }
-        });
-        if (!isCurrent()) { newTex?.dispose(); return; }
-        // Copy only the texture we own; keep shared Roll20 assets and materials untouched.
-        ticket.result=newTex;
-        newTex.hasAlpha=texture.hasAlpha;
-        newTex.gammaSpace=texture.gammaSpace;
-        newTex.wrapU=texture.wrapU;
-        newTex.wrapV=texture.wrapV;
-        ticket.clone=material.clone('R20zimTextureTest');
-        if (!ticket.clone || ticket.clone===material) { ticket.clone=null; throw new Error('material'); }
-        ticket.clone[channel]=newTex;
-        // Some Standard/PBR materials use the same asset for both image and opacity.
-        if (material.opacityTexture===texture) ticket.clone.opacityTexture=newTex;
-        mesh.material=ticket.clone;
-        URL.revokeObjectURL(url); ticket.url=null;
-        textureInfo='Маска в текстуре. Подвигай токен; для выхода выключи тест.';
-      } catch {
-        if (textureTicket===ticket) {
-          if (newTex && ticket.result!==newTex) try { newTex.dispose(); } catch {}
-          textureFailed=ticket.signature;
-          textureInfo='Не удалось собрать текстуру. Попробуй обычный PNG из библиотеки Roll20.';
-          cancelTexture();
-        } else if (newTex && ticket.result!==newTex) try { newTex.dispose(); } catch {}
-      }
-    }
-    function tickTexture(page,sprites) {
-      if (!textureTest || !gm() || state.foreground || !page || !state.strength) { cancelTexture(); return; }
-      const injured = list(page.thegraphics).filter(t=>imageToken(t) && sprites.has(idOf(t)));
-      const selected = injured.find(t=>t.view?.graphic?.isSelected === true);
-      const token = selected || injured.find(t=>idOf(t)===textureTicket?.tokenId) || injured[0];
-      if (!token) { cancelTexture(); textureInfo='Нужен раненый токен с заполненной полосой ХП.'; return; }
-      const [src,depth]=sprites.get(idOf(token));
-      const signature=JSON.stringify([idOf(page),idOf(token),value(token,'imgsrc'),src,depth,state.strength]);
-      if (textureTicket?.signature===signature &&
-          !textureTicket.mesh.isDisposed?.() &&
-          (textureTicket.mesh.material===textureTicket.clone || textureTicket.mesh.material===textureTicket.material)) return;
-      cancelTexture();
-      if (signature===textureFailed) return;
-      if (Date.now()<textureCooldown) return;
-      textureCooldown=Date.now()+1200;
-      const live=jumpgateCamera();
-      const target=findTokenMaterial(live?.scene,token);
-      if (!target) {
-        textureInfo='Не нашлась отдельная текстура токена (кандидатов: '+textureProbeCount+').';
-        return;
-      }
-      textureInfo='Собираю текстуру токена…';
-      const ticket={...target,scene:live.scene,signature,tokenId:idOf(token)};
-      textureTicket=ticket;
-      void createComposite(ticket,src,state.strength/100*depth/16);
-    }
     function mount(tables,ready) {
       const panel = document.querySelector('#settings-accordion, #mysettings');
       if (!panel || !gm()) { box?.remove(); return; }
@@ -1166,16 +1012,7 @@ function startR20zimBeta() {
         status.style.gridColumn = '1 / -1';
         field('Маски ранений',bar); field('Таблица масок',table); field('Макс. непрозрачность',strength);
         box.append(score); score.style.gridColumn = '2';
-        field('Где рисовать',render);
-        const experiment = document.createElement('button'); experiment.type = 'button';
-        experiment.id = 'r20zim-texture-test'; experiment.textContent = 'Тест текстуры';
-        experiment.addEventListener('click',event=>{
-          event.preventDefault();
-          textureTest = !textureTest; textureInfo = ''; textureFailed = ''; textureCooldown = 0;
-          if (!textureTest) cancelTexture();
-          run();
-        });
-        field('Локальный тест (ГМ)',experiment); box.append(status);
+        field('Где рисовать',render); box.append(status);
         bar.addEventListener('change',()=>{
           if (bar.value !== 'off' && bar.value !== state.bar) state.picks.clear();
           state.bar = bar.value; state.configured = true; save(); run();
@@ -1222,9 +1059,7 @@ function startR20zimBeta() {
       box.querySelector('#r20zim-injury-render').value = state.foreground ? 'foreground' : 'browser';
       if (document.activeElement !== strength) strength.value = String(state.strength);
       box.querySelector('output').textContent = state.strength+'%';
-      box.querySelector('#r20zim-texture-test').textContent = textureTest ? 'Выключить тест' : 'Тест текстуры';
-      status.textContent = textureTest ? (state.foreground ? 'Сначала выбери «Поверх карты».' :
-        state.bar === 'off' ? 'Сначала выбери полосу ХП.' : textureInfo) : state.bar === 'off' ? '' :
+      status.textContent = state.bar === 'off' ? '' :
         !poolFor(tables,state.table).length ? (ready ? 'В выбранной таблице нет картинок по HTTPS или таблица не найдена.' :
           'Открой «Колоды и таблицы», чтобы загрузить сохранённую таблицу.') :
         state.foreground ? (!supportsForeground() ? 'Открой меню слоёв Roll20 или переключись на передний слой один раз, если он доступен.' :
@@ -1244,13 +1079,10 @@ function startR20zimBeta() {
         const data = compute(pages,pool);
         if (!state.foreground || state.bar === 'off' || supportsForeground())
           runNative(pages,data,state.foreground && state.bar !== 'off');
-        const pageSprites = data.get(id) ?? new Map();
-        try { tickTexture(page,pageSprites); } catch { cancelTexture(); textureInfo='Эта версия Jumpgate не открыла текстуру токена.'; }
-        spriteById = state.foreground || textureTest ? new Map() : pageSprites;
+        spriteById = state.foreground ? new Map() : (data.get(id) ?? new Map());
         currentStrength = state.strength;
         publish(state.foreground ? new Map() : data,pages);
       } else {
-        cancelTexture();
         box?.remove();
         consume();
         spriteById = unlit(page) ? received?.pages.get(id) ?? new Map() : new Map();
@@ -1262,7 +1094,6 @@ function startR20zimBeta() {
       scene = id;
       if (spriteById.size && currentStrength && !frame) frame = requestAnimationFrame(draw);
     }
-    window.addEventListener?.('pagehide',cancelTexture);
     setInterval(run,450);
     return {run};
   })();
