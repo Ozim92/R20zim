@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         R20zim Beta
 // @namespace    https://github.com/Ozim92/R20zim
-// @version      1.2.0-beta.3
+// @version      1.2.0-beta.4
 // @description  Дополнения для Roll20: токены и иконки по URL, хомяк и JSON записок.
 // @homepageURL  https://github.com/Ozim92/R20zim
 // @supportURL   https://github.com/Ozim92/R20zim/issues
@@ -363,6 +363,54 @@ function startR20zimBeta() {
     });
   }
 
+  // Use the live map camera, not the legacy canvas offset, in Jumpgate.
+  function mapPlanePoint(scene, camera, x, y) {
+    const ray = scene.createPickingRay(x,y,null,camera);
+    if (!ray || Math.abs(ray.direction.z) < 1e-8) return null;
+    const distance = -ray.origin.z / ray.direction.z;
+    const point = {x:ray.origin.x + distance * ray.direction.x,
+      y:-(ray.origin.y + distance * ray.direction.y)};
+    return Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null;
+  }
+
+  function jumpgateCamera() {
+    for (const c of campaigns()) {
+      const engine = c.view?.model?.engine;
+      const scene = engine?.cameraTransform?.getScene?.() || engine?.scene;
+      const camera = scene?.cameraToUseForPointers || scene?.activeCamera;
+      if (!camera || typeof scene.createPickingRay !== 'function') continue;
+      const renderer = scene.getEngine();
+      const scale = renderer.getHardwareScalingLevel();
+      const width = renderer.getRenderWidth() * scale;
+      const height = renderer.getRenderHeight() * scale;
+      if (width > 0 && height > 0) return {scene,camera,width,height};
+    }
+    return null;
+  }
+
+  function planeToScreen(origin,right,bottom,width,height,left=0,top=0) {
+    if (!origin || !right || !bottom || !(width > 0 && height > 0)) return null;
+    const ux = right.x-origin.x, uy = right.y-origin.y;
+    const vx = bottom.x-origin.x, vy = bottom.y-origin.y;
+    const den = ux*vy-uy*vx;
+    if (!Number.isFinite(den) || Math.abs(den)<1e-8) return null;
+    const a=width*vy/den, b=-height*uy/den, c=-width*vx/den, d=height*ux/den;
+    const matrix = [a,b,c,d,left-a*origin.x-c*origin.y,top-b*origin.x-d*origin.y];
+    return matrix.every(Number.isFinite) ? matrix : null;
+  }
+
+  function jumpgateProjection(surface,overlay,width,height) {
+    const live = jumpgateCamera();
+    if (!live) return null;
+    const rect = surface.getBoundingClientRect(), dest = overlay.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0 && dest.width > 0 && dest.height > 0)) return null;
+    const {scene,camera,width:rw,height:rh} = live;
+    const pt = (x,y) => mapPlanePoint(scene,camera,x,y);
+    return planeToScreen(pt(0,0),pt(rw,0),pt(0,rh),
+      rect.width*width/dest.width,rect.height*height/dest.height,
+      (rect.left-dest.left)*width/dest.width,(rect.top-dest.top)*height/dest.height);
+  }
+
   function rememberPoint(e) {
     if (!gm() || e.target.closest?.('.context-menu')) return;
     if (e.type === 'pointerdown' && e.button !== 2 && !(e.ctrlKey && e.button === 0)) return;
@@ -375,17 +423,10 @@ function startR20zimBeta() {
     let p;
     try {
       if (surface.id === 'babylonCanvas') {
-        const model = w.d20.Campaign.view?.model?.engine;
-        const scene = model?.cameraTransform?.getScene?.() || model?.scene;
-        const camera = scene?.cameraToUseForPointers || scene?.activeCamera;
-        if (!camera || typeof scene.createPickingRay !== 'function') return;
-        const renderer = scene.getEngine(), scale = renderer.getHardwareScalingLevel();
-        const x = (e.clientX - rect.left) / rect.width * renderer.getRenderWidth() * scale;
-        const y = (e.clientY - rect.top) / rect.height * renderer.getRenderHeight() * scale;
-        const ray = scene.createPickingRay(x,y,null,camera);
-        if (!ray || Math.abs(ray.direction.z) < 1e-8) return;
-        const distance = -ray.origin.z / ray.direction.z;
-        p = {x: ray.origin.x + distance * ray.direction.x, y: -(ray.origin.y + distance * ray.direction.y)};
+        const live = jumpgateCamera();
+        if (!live) return;
+        p = mapPlanePoint(live.scene,live.camera,(e.clientX-rect.left)/rect.width*live.width,
+          (e.clientY-rect.top)/rect.height*live.height);
       } else if (surface === canvas?.upperCanvasEl && typeof canvas.getPointer === 'function') {
         p = canvas.getPointer(e);
       } else {
@@ -490,6 +531,10 @@ function startR20zimBeta() {
   const hpSettings = (() => {
     const TAG = 'R20zim • Маски ранений (служебная запись)';
     const DEFAULT = 35;
+    const PRESET = ':death-way:';
+    const preset = Array.from({length:30},(_,i)=>
+      'https://raw.githubusercontent.com/Ozim92/R20zim/0520b3b9a8d0e8cea3f839cae2b25acd6bbc1ca2/assets/death-way/mask-' +
+      String(i+1).padStart(2,'0') + '.png');
     const validBar = v => /^(off|[1234])$/.test(v);
     const list = collection => {
       if (Array.isArray(collection)) return collection;
@@ -552,7 +597,7 @@ function startR20zimBeta() {
       const k = 'r20zim-injury-v1:' + id;
       if (key === k) return state;
       key = k; oldKey = 'r20zim-health-tint-v2:' + id;
-      state = {bar:'off',table:'',strength:DEFAULT,configured:false,picks:new Map()};
+      state = {bar:'off',table:PRESET,strength:DEFAULT,configured:false,picks:new Map()};
       old = null; received = null; syncRead = null; serial++;
       written = ''; writtenId = null; writeAt = 0; creating = 0;
       if (!gm()) return state;
@@ -565,7 +610,7 @@ function startR20zimBeta() {
         if (s && typeof s === 'object') {
           state.bar = validBar(s.bar) ? s.bar : legacy.enabled && /^[1234]$/.test(legacy.bar) ? legacy.bar : 'off';
           state.configured = s.configured === true;
-          state.table = typeof s.table === 'string' ? s.table : '';
+          state.table = typeof s.table === 'string' && s.table ? s.table : PRESET;
           state.strength = Number.isInteger(s.strength) && s.strength >= 0 && s.strength <= 100 ? s.strength : DEFAULT;
           state.picks = new Map(Array.isArray(s.picks) ? s.picks.filter(
             row => Array.isArray(row) && typeof row[0] === 'string' && typeof row[1] === 'string') : []);
@@ -580,6 +625,7 @@ function startR20zimBeta() {
     function images(table) {
       return [...new Set(list(table?.tableitems ?? table?.tableItems).map(i=>art(value(i,'avatar'))).filter(Boolean))].slice(0,150);
     }
+    const poolFor = (tables,id) => id === PRESET ? preset : images(tables.find(t=>idOf(t)===id));
     function random(items) {
       return items[Math.floor(Math.random() * items.length)];
     }
@@ -730,9 +776,7 @@ function startR20zimBeta() {
       lastDraw = now;
       const page = active(), engine = w.currentPlayer?.d20?.engine ?? w.d20?.engine;
       const wrap = document.querySelector('#editor-wrapper .canvas-container');
-      const zoom = Number(engine?.canvasZoom), offset = engine?.currentCanvasOffset;
-      if (!page || idOf(page) !== scene || !wrap || !(zoom > 0) || !Number.isFinite(Number(offset?.[0])) ||
-          !Number.isFinite(Number(offset?.[1])) || (!gm() && !unlit(page))) {
+      if (!page || idOf(page) !== scene || !wrap || (!gm() && !unlit(page))) {
         overlay?.remove(); overlay = null; return;
       }
       if (!overlay || overlay.parentElement !== wrap) {
@@ -750,6 +794,18 @@ function startR20zimBeta() {
       if (overlay.height !== Math.round(height * ratio)) overlay.height = Math.round(height * ratio);
       context.setTransform(ratio,0,0,ratio,0,0);
       context.clearRect(0,0,width,height);
+      const surface = document.getElementById('babylonCanvas');
+      let matrix;
+      try {
+        if (surface) matrix = jumpgateProjection(surface,overlay,width,height);
+        else {
+          const zoom = Number(engine?.canvasZoom), x = Number(engine?.currentCanvasOffset?.[0]),
+            y = Number(engine?.currentCanvasOffset?.[1]);
+          if (zoom > 0 && Number.isFinite(x) && Number.isFinite(y)) matrix = [zoom,0,0,zoom,-x*zoom,-y*zoom];
+        }
+      } catch {}
+      if (!matrix) return;
+      const [a,b,c,d,e,f] = matrix;
       for (const token of list(page.thegraphics)) {
         const sprite = spriteById.get(idOf(token));
         if (!sprite || !imageToken(token)) continue;
@@ -759,17 +815,19 @@ function startR20zimBeta() {
           const v = graphic?.get?.(k) ?? graphic?.[k] ?? token.get(k) ?? fallback;
           return Number(v);
         };
-        const tw = val('width') * zoom * Math.abs(val('scaleX',1));
-        const th = val('height') * zoom * Math.abs(val('scaleY',1));
-        const px = (val('left') - offset[0]) * zoom, py = (val('top') - offset[1]) * zoom;
+        const tw = val('width') * Math.abs(val('scaleX',1));
+        const th = val('height') * Math.abs(val('scaleY',1));
+        const x = val('left'), y = val('top');
+        const px = a*x+c*y+e, py = b*x+d*y+f;
         const angle = Number(graphic?.get?.('angle') ?? graphic?.angle ?? token.get('rotation') ?? 0);
         if (![tw,th,px,py,angle].every(Number.isFinite) || !(tw > 0 && th > 0)) continue;
-        const radius = Math.hypot(tw,th) / 2;
+        const radius = Math.hypot(tw,th) * Math.hypot(a,b,c,d) / 2;
         if (px + radius < 0 || py + radius < 0 || px - radius > width || py - radius > height) continue;
         const img = texture(sprite[0]);
         if (!img.complete || !img.naturalWidth) continue;
         context.save();
-        context.translate(px,py); context.rotate(angle * Math.PI / 180);
+        context.transform(a,b,c,d,e,f);
+        context.translate(x,y); context.rotate(angle * Math.PI / 180);
         context.scale(truthy(token.get('flipX')) ? -1 : 1,truthy(token.get('flipY')) ? -1 : 1);
         context.globalAlpha = currentStrength / 100 * sprite[1] / 16;
         context.drawImage(img,-tw/2,-th/2,tw,th);
@@ -820,23 +878,22 @@ function startR20zimBeta() {
       const bar = box.querySelector('#r20zim-hp-bar'), table = box.querySelector('#r20zim-injury-table');
       const strength = box.querySelector('#r20zim-injury-strength');
       const status = box.querySelector('#r20zim-injury-status');
-      const entries = tables.map(t=>[idOf(t),String(value(t,'name') || 'Без названия')]);
+      const entries = [[PRESET,'Death Way (30 масок)'], ...tables.map(t=>[idOf(t),String(value(t,'name') || 'Без названия')])];
+      if (!entries.some(([id])=>id===state.table)) entries.push([state.table,'Сохранённая таблица (недоступна)',true]);
       const stamp = JSON.stringify(entries);
       if (tableStamp !== stamp) {
         tableStamp = stamp;
-        table.replaceChildren(new Option('Выбери таблицу',''),...entries.map(([id,name])=>new Option(name,id)));
+        table.replaceChildren(...entries.map(([id,name,missing])=>{
+          const option = new Option(name,id); option.disabled = !!missing; return option;
+        }));
       }
       bar.value = state.bar;
-      table.value = entries.some(([id])=>id===state.table) ? state.table : '';
+      table.value = state.table;
       if (document.activeElement !== strength) strength.value = String(state.strength);
       box.querySelector('output').textContent = state.strength+'%';
-      const selected = tables.find(t=>idOf(t)===state.table);
-      status.textContent = !tables.length ?
-        (ready ? 'Таблиц пока не видно. Проверь «Колоды и таблицы» в этой игре.' :
-          'Roll20 ещё не предоставил список. Открой «Колоды и таблицы» и вернись сюда.') :
-        state.bar === 'off' ? '' :
-        !selected ? 'Выбери вариативную таблицу с картинками.' :
-        !images(selected).length ? 'В таблице нет картинок по HTTPS.' :
+      status.textContent = state.bar === 'off' ? '' :
+        !poolFor(tables,state.table).length ? (ready ? 'В выбранной таблице нет картинок по HTTPS или таблица не найдена.' :
+          'Открой «Колоды и таблицы», чтобы загрузить сохранённую таблицу.') :
         !unlit(active()) ? 'На этой карте маски видит только ГМ: туман или свет.' : '';
     }
     let scene;
@@ -848,7 +905,7 @@ function startR20zimBeta() {
         mount(tables,ready);
         const pages = pagesLoaded();
         cleanup(pages);
-        const pool = images(tables.find(t=>idOf(t)===state.table));
+        const pool = poolFor(tables,state.table);
         const data = compute(pages,pool);
         spriteById = data.get(id) ?? new Map();
         currentStrength = state.strength;
