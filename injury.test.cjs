@@ -13,18 +13,18 @@ function setup(isGM=true) {
   const c = Object.assign(model('campaign',{playerpageid:'p'}),{handouts:models, pages:{models:[]}});
   const w = {d20:{Campaign:c}};
   let page;
-  const context = {w, gm:()=>isGM, active:()=>page, document:doc, URL, window:{localStorage:{
+  const context = {w, campaigns:()=>[w.Campaign,w.currentPlayer?.d20?.Campaign,w.d20?.Campaign].filter(Boolean), gm:()=>isGM, active:()=>page, document:doc, URL, window:{localStorage:{
     getItem:k=>store.get(k) || null,setItem:(k,v)=>store.set(k,v)
   }}, setInterval:()=>0, requestAnimationFrame:()=>1};
   const api = vm.runInNewContext(script.replace('return {run};',
-    'return {run,life,depth,art,images,unlit,load,compute,cleanup,publish,consume,received:()=>received};'),context);
+    'return {run,life,depth,art,images,tablesForCampaign,unlit,load,compute,cleanup,publish,consume,received:()=>received};'),context);
   const p = (id,tokens,extra={})=>Object.assign(model(id,{dynamic_lighting_enabled:false,showdarkness:false,...extra}),{
     thegraphics:{models:tokens}
   });
   function token(id,extra={}) {
     return model(id,{type:'image',layer:'objects',bar1_value:10,bar1_max:10,tint_color:'transparent',...extra});
   }
-  return {api,store,c,models,p,token,active:v=>{page=v;}};
+  return {api,store,c,models,p,token,w,active:v=>{page=v;}};
 }
 const one='https://img.example/1.png', two='https://img.example/2.png';
 test('opacity endpoints, dead at full configured strength and invalid HP ignored',()=>{
@@ -88,4 +88,17 @@ test('reads a shared visual state in the player client',()=>{
   api.consume();
   assert.equal(api.received().strength,42);
   assert.equal(api.received().pages.get('p').get('target')[0],one);
+});
+test('finds Roll20 tables before betteR20 publishes its d20 alias',()=>{
+  const {api,w}=setup();
+  delete w.d20;
+  w.Campaign={rollabletables:{models:[]}};
+  const row={attributes:{id:'t',name:'Masks'},tableitems:{
+    length:1,at:()=>({attributes:{avatar:one}})
+  }};
+  w.currentPlayer={d20:{Campaign:{rollabletables:{length:1,at:()=>row}}}};
+  const tables=api.tablesForCampaign();
+  assert.equal(tables.ready,true);
+  assert.equal(tables.rows[0],row);
+  assert.equal(api.images(row)[0],one);
 });
