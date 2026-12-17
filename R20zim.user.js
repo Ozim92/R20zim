@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         R20zim
 // @namespace    https://github.com/Ozim92/R20zim
-// @version      1.0.2
+// @version      1.1.0
 // @description  Дополнения для Roll20: токены и иконки по URL, хомяк и JSON записок.
 // @homepageURL  https://github.com/Ozim92/R20zim
 // @supportURL   https://github.com/Ozim92/R20zim/issues
@@ -480,6 +480,182 @@
     if (remove) remove.before(btn); else box.after(btn);
   }
 
+  // Inspired by Aura/Tint HealthColor by DXWarlock; independent client implementation.
+  const hpSettings = (() => {
+    const storage = (() => { try { return window.localStorage; } catch { return null; } })();
+    const validBar = bar => /^[1234]$/.test(bar);
+    const tint = v => /^#[\da-f]{6}$/i.test(v || '') ? v.toLowerCase() : 'transparent';
+    const number = val => (typeof val === 'number' ||
+      (typeof val === 'string' && /^[-+]?\d+(?:[.,]\d+)?$/.test(val.trim())))
+      ? Number(String(val).trim().replace(',', '.')) : NaN;
+    function colorFor(value, max) {
+      const hp = number(value), total = number(max);
+      if (!Number.isFinite(hp) || !Number.isFinite(total) || total <= 0) return null;
+      if (hp <= 0) return '#9e9e9e';
+      if (hp / total <= 0.25) return '#ff7777';
+      if (hp / total <= 0.50) return '#ffb180';
+      if (hp / total < 0.75) return '#ffdf8a';
+      return null;
+    }
+
+    let key, raw, state;
+    function read() {
+      if (!gm() || !storage) return null;
+      const id = w.campaign_id || w.d20?.Campaign?.id;
+      if (!id) return null;
+      const k = 'r20zim-health-tint-v2:' + String(id);
+      try {
+        const value = storage.getItem(k);
+        if (k !== key || value !== raw || !state) {
+          const data = JSON.parse(value || '{}') || {};
+          state = {enabled: data.enabled === true, bar: validBar(data.bar) ? String(data.bar) : '1',
+            records: new Map((Array.isArray(data.records) ? data.records : []).filter(row =>
+              Array.isArray(row) && typeof row[0] === 'string' && row[1] && typeof row[1].page === 'string'
+            ).map(([id,r])=>[id,{page:r.page,original:tint(r.original),applied:tint(r.applied),manual:r.manual===true}]))};
+          // A token already tinted by the short-lived per-token preview is restored on its next loaded page.
+          if (value === null) {
+            const old = JSON.parse(storage.getItem('r20zim-health-tint-v1:' + String(id)) || '[]');
+            if (Array.isArray(old)) for (const row of old) {
+              if (typeof row?.[0] !== 'string' || typeof row?.[1]?.page !== 'string') continue;
+              const [token,r] = row;
+              state.records.set(token,{page:r.page,original:tint(r.original),applied:tint(r.applied),manual:false});
+            }
+            if (state.records.size) {
+              const initial = JSON.stringify({enabled:false,bar:'1',records:[...state.records]});
+              storage.setItem(k, initial);
+            }
+          }
+          key = k;
+          raw = storage.getItem(k);
+        }
+        return state;
+      } catch { return null; }
+    }
+    function persist() {
+      try {
+        const value = JSON.stringify({enabled:state.enabled,bar:state.bar,records:[...state.records]});
+        storage.setItem(key,value);
+        raw = value;
+        return true;
+      } catch { return false; }
+    }
+    function configure(enabled,bar) {
+      const s = read();
+      if (!s || !validBar(bar)) return false;
+      const before = {enabled:s.enabled,bar:s.bar};
+      s.enabled = enabled === true;
+      s.bar = String(bar);
+      if (persist()) return true;
+      Object.assign(s,before);
+      return false;
+    }
+    function setTint(token, color) {
+      try { return token.save({tint_color:color}) !== false; }
+      catch { return false; }
+    }
+    function applyPage(page,s,budget) {
+      const graphics = page?.thegraphics;
+      if (!Array.isArray(graphics?.models) || !page?.id) return;
+      for (const token of graphics.models) {
+        const id = String(token?.id ?? '');
+        if (!id || typeof token.get !== 'function' || typeof token.save !== 'function') continue;
+        const current = tint(token.get('tint_color'));
+        const r = s.records.get(id);
+        const objectLayer = token.get('layer') === 'objects';
+        const desired = s.enabled && objectLayer
+          ? colorFor(token.get('bar'+s.bar+'_value'),token.get('bar'+s.bar+'_max')) : null;
+        if (r && (r.manual || current !== r.applied)) {
+          if (!s.enabled) s.records.delete(id);
+          else if (!r.manual) { r.manual = true; r.page = String(page.id); }
+          else continue;
+          persist();
+          continue;
+        }
+        const next = desired || r?.original || current;
+        if (next === current) {
+          if (r && !desired) { s.records.delete(id); persist(); }
+          continue;
+        }
+        if (budget.remaining <= 0) continue;
+        const newRecord = {page:String(page.id),original:r?.original || current,applied:next,manual:false};
+        s.records.set(id,newRecord);
+        if (!persist()) {
+          if (r) s.records.set(id,r); else s.records.delete(id);
+          continue;
+        }
+        budget.remaining--;
+        if (!setTint(token,next)) {
+          if (r) s.records.set(id,r); else s.records.delete(id);
+          persist();
+        } else if (!desired) {
+          s.records.delete(id);
+          persist();
+        }
+      }
+    }
+    function tick() {
+      const s = read();
+      if (!s || (!s.enabled && !s.records.size)) return;
+      const otherPages = w.d20?.Campaign?.pages?.models;
+      const loaded = new Map();
+      for (const page of [...(Array.isArray(otherPages) ? otherPages : []),active()]) {
+        if (page?.id && Array.isArray(page.thegraphics?.models)) loaded.set(String(page.id),page);
+      }
+      const budget = {remaining:16};
+      loaded.forEach(page=>applyPage(page,s,budget));
+    }
+
+    function mount() {
+      const s = read();
+      const boxId = 'r20zim-hp-settings';
+      const existing = document.getElementById(boxId);
+      if (!s) { existing?.remove(); return; }
+      if (existing) {
+        existing.querySelector('select').value = s.enabled ? s.bar : 'off';
+        return;
+      }
+      const panel = document.querySelector('#settings-accordion, #mysettings');
+      if (!panel) return;
+      const title = [...panel.querySelectorAll('label, h2, h3, h4, h5, div, span, p, legend')].find(el =>
+        !el.children.length && /^(?:цвета полосок токена|token bar colou?rs)\s*:?$/i.test(el.textContent.trim()));
+      const box = document.createElement('div');
+      box.id = boxId;
+      box.style.cssText = 'display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:8px 0';
+      const label = document.createElement('label');
+      label.htmlFor = 'r20zim-hp-bar';
+      label.textContent = 'Окраска ХП';
+      label.style.margin = '0';
+      const bar = document.createElement('select');
+      bar.id = 'r20zim-hp-bar';
+      bar.style.cssText = 'width:auto;margin:0';
+      for (const n of ['off','1','2','3','4']) {
+        const option = document.createElement('option');
+        option.value = n;
+        option.textContent = n === 'off' ? 'Выкл.' : 'Полоса ' + n;
+        bar.append(option);
+      }
+      bar.value = s.enabled ? s.bar : 'off';
+      bar.addEventListener('change', () => {
+        const settings = read();
+        if (!settings || !configure(bar.value !== 'off',bar.value === 'off' ? settings.bar : bar.value)) {
+          window.alert('Не удалось сохранить настройку окраски.');
+          mount();
+          return;
+        }
+        tick();
+      });
+      box.append(label,bar);
+      // Keep the control with the built-in token-bar settings when their heading is present.
+      const group = title?.closest('.form-group, .control-group');
+      if (group && panel.contains(group)) group.after(box);
+      else if (title) title.after(box);
+      else panel.prepend(box);
+    }
+    const run = () => { mount(); tick(); };
+    setInterval(run, 1100);
+    return {run};
+  })();
+
   const pendingMaps = new WeakSet();
   document.addEventListener('click', e => {
     const btn = e.target.closest?.('.b20-mapimage-apply');
@@ -519,5 +695,6 @@
         target.closest('.context-menu,.ui-dialog') || [...addedNodes,...removedNodes].some(node =>
           node.nodeType === 1 && (node.matches('.context-menu,.ui-dialog') || node.querySelector('.context-menu,.ui-dialog')))))) refresh();
   }).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['style','class']});
+  hpSettings.run();
   refresh();
 })();
