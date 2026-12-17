@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         R20zim Beta
 // @namespace    https://github.com/Ozim92/R20zim
-// @version      1.2.0-beta.2
+// @version      1.2.0-beta.3
 // @description  Дополнения для Roll20: токены и иконки по URL, хомяк и JSON записок.
 // @homepageURL  https://github.com/Ozim92/R20zim
 // @supportURL   https://github.com/Ozim92/R20zim/issues
@@ -17,6 +17,7 @@
 // Upstream: https://github.com/TheGiddyLimit/betterR20
 // Jumpgate branch by DeathStalker471: https://github.com/DeathStalker471/betterR20
 
+function startR20zimBeta() {
 (() => {
   'use strict';
   const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -910,4 +911,32 @@
   hpSettings.run();
   refresh();
 })();
+}
 
+if (typeof document === 'undefined') {
+  startR20zimBeta();
+} else {
+  // Keep all R20zim observers and model work out of Roll20 / betteR20 bootstrap.
+  // Never create or overwrite either upstream's globals.
+  const r20Page = typeof unsafeWindow === 'undefined' ? window : unsafeWindow;
+  let readySince = null;
+  const wait = () => {
+    let ready = false;
+    try {
+      const native = r20Page.currentPlayer?.d20 || r20Page.d20;
+      const base = r20Page.d20plus;
+      const loading = document.querySelector('#loading-overlay');
+      ready = document.readyState === 'complete' && !!(r20Page.Campaign || native?.Campaign)
+        && !!native?.engine && (!loading || !loading.getClientRects().length)
+        && (!base || typeof base.scriptName === 'string');
+    } catch {}
+    if (!ready) readySince = null;
+    else if (readySince === null) readySince = Date.now();
+    else if (Date.now() - readySince >= 2000) {
+      startR20zimBeta();
+      return;
+    }
+    setTimeout(wait, 500);
+  };
+  setTimeout(wait,500);
+}
